@@ -239,6 +239,12 @@ async def api_setting(request: web.Request) -> web.Response:
         service.settings.set_spot_size(data.get("spot_size"))
     except ValueError:
         return web.json_response({"error": "Valeur invalide"}, status=400)
+    except OSError:
+        _LOGGER.warning("Réglages non enregistrés", exc_info=True)
+        return web.json_response(
+            {"error": "Réglage non enregistré sur le Raspberry Pi (carte SD pleine ?). Réessayez plus tard."},
+            status=500,
+        )
     return web.json_response({"ok": True})
 
 

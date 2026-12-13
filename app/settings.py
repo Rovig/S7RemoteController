@@ -39,14 +39,14 @@ class Settings:
             raise ValueError("Taille invalide") from err
         if size not in SPOT_SIZES_M:
             raise ValueError("Taille invalide")
+        self._save(size)  # d'abord sur disque : en cas d'échec (OSError), rien ne change
         self.spot_size_m = size
-        self._save()
 
-    def _save(self) -> None:
+    def _save(self, size: float) -> None:
         if self._path is None:
             return
         tmp = self._path.with_name(self._path.name + ".tmp")
-        tmp.write_text(json.dumps({"spot_size_m": self.spot_size_m}), encoding="utf-8")
+        tmp.write_text(json.dumps({"spot_size_m": size}), encoding="utf-8")
         os.replace(tmp, self._path)  # jamais de fichier à moitié écrit
 
     def snapshot(self) -> dict[str, Any]:

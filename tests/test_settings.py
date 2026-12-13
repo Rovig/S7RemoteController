@@ -33,3 +33,11 @@ def test_unreadable_or_unknown_values_fall_back_to_defaults(tmp_path, content, c
     path = tmp_path / "settings.json"
     path.write_text(content)
     assert Settings(path).spot_size_m == DEFAULT_SPOT_SIZE_M
+
+
+def test_a_size_that_cannot_be_saved_is_not_kept(tmp_path):
+    """Carte SD pleine ou en lecture seule : la page et le fichier ne doivent pas se contredire."""
+    s = Settings(tmp_path / "absent" / "settings.json")
+    with pytest.raises(OSError):
+        s.set_spot_size(3)
+    assert s.spot_size_m == DEFAULT_SPOT_SIZE_M

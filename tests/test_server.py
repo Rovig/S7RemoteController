@@ -302,6 +302,13 @@ async def test_rc_move_refuses_values_that_are_not_numbers(demo, body):
     assert r.status == 400 and demo.world.rc_log == []
 
 
+async def test_setting_that_cannot_be_saved(demo, tmp_path):
+    demo.service.settings = server.Settings(tmp_path / "absent" / "settings.json")
+    r = await demo.client.post("/api/setting", json={"spot_size": 3})
+    assert r.status == 500 and "carte SD" in (await r.json())["error"]
+    assert demo.service.settings.spot_size_m == 1.5  # rien n'a changé
+
+
 async def test_rc_move_respects_invert_setting(demo, monkeypatch):
     await demo.service.rc_start()
     await demo.client.post("/api/rc/move", json={"forward": 0, "turn": 1})
