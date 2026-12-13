@@ -1,0 +1,7 @@
+# Session du compte Roborock et cache : jamais dans git
+data/
+.venv*/
+__pycache__/
+.coverage
+.pytest_cache/
+.ruff_cache/

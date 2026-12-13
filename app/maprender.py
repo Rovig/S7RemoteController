@@ -34,16 +34,12 @@ CARPET = (205, 208, 216, 255)
 
 
 def _room_colors() -> dict[str, tuple[int, int, int, int]]:
-    """32 couleurs pastel, toutes différentes (une par numéro de pièce possible)."""
+    """Une couleur pastel par numéro de pièce possible (0 à 32), toutes différentes (vérifié par les tests)."""
     colors: dict[str, tuple[int, int, int, int]] = {}
-    seen: set[tuple[int, int, int]] = set()
     for room_id in range(0, 33):
-        hue = (room_id * 0.618033988749895 + 0.08) % 1.0
+        hue = (room_id * 0.618033988749895 + 0.08) % 1.0  # nombre d'or : teintes bien réparties
         light = 0.80 if room_id % 2 else 0.76
         r, g, b = (round(c * 255) for c in colorsys.hls_to_rgb(hue, light, 0.55))
-        while (r, g, b) in seen:  # garantie d'unicité
-            b = (b + 1) % 256
-        seen.add((r, g, b))
         colors[str(room_id)] = (r, g, b, 255)
     return colors
 
@@ -106,14 +102,15 @@ class MapRenderer:
         image = map_data.image.data
         dims = map_data.image.dimensions
 
-        def to_img(p: Point | None, with_angle: bool = False) -> dict[str, float] | None:
+        def to_img(p: Point | None) -> dict[str, float] | None:
             if p is None:
                 return None
             q = p.to_img(dims)
-            out = {"x": round(q.x, 1), "y": round(q.y, 1)}
-            if with_angle and p.a is not None:
-                out["a"] = float(p.a)
-            return out
+            return {"x": round(q.x, 1), "y": round(q.y, 1)}
+
+        robot = to_img(map_data.vacuum_position)
+        if robot is not None:
+            robot["a"] = float(map_data.vacuum_position.a or 0)  # cap, toujours fourni à la page
 
         rooms: list[dict[str, Any]] = []
         for number, room in sorted((map_data.rooms or {}).items()):
@@ -149,7 +146,7 @@ class MapRenderer:
             width=image.width,
             height=image.height,
             rooms=rooms,
-            robot=to_img(map_data.vacuum_position, with_angle=True),
+            robot=robot,
             charger=to_img(map_data.charger),
             path=path,
             current_room=map_data.vacuum_room,

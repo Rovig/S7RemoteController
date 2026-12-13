@@ -1,0 +1,9 @@
+# Outils de développement et de test (pas nécessaires sur le Pi en production)
+-r requirements.txt
+pytest>=8.3
+pytest-asyncio>=0.24
+pytest-aiohttp>=1.1
+pytest-cov>=6.0
+ruff>=0.6
+# Tests navigateur (pytest -m e2e). Après installation : python -m playwright install chromium
+playwright>=1.48

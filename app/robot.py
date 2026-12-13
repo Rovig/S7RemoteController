@@ -13,6 +13,7 @@ import logging
 import time
 from typing import Any
 
+from roborock.data.v1 import v1_containers
 from roborock.devices.device import RoborockDevice
 from roborock.devices.device_manager import DeviceManager, UserParams, create_device_manager
 from roborock.roborock_typing import RoborockCommand
@@ -30,10 +31,33 @@ MAP_REMOTE_S = 4
 RC_SYNC_GRACE_S = 8
 RC_IDLE_EXIT_S = 120  # sortie automatique du mode télécommande sans mouvement
 SLOW_REFRESH_S = 1800  # pièces et consommables
+STATUS_RETRY_S = 15  # robot injoignable : on réessaie moins souvent
+CONNECT_RETRY_S = 5  # premier délai avant de retenter la connexion au cloud (doublé à chaque échec)
+RC_PAUSE_WAIT_S = 1.0  # laisse le robot se mettre en pause avant la télécommande
+RC_END_WAIT_S = 0.5  # laisse le robot quitter la télécommande avant une autre commande
+STOP_TIMEOUT_S = 5  # arrêt du service : délai maximal laissé à la boucle pour se terminer
 
 
 class RobotError(Exception):
     """Erreur à afficher telle quelle à l'utilisateur."""
+
+
+async def with_timeout(aw, seconds: float):
+    """Attend `aw` au plus `seconds` secondes, sinon TimeoutError.
+
+    Évite asyncio.wait_for : sous Python 3.11 (Raspberry Pi OS Bookworm), wait_for
+    avale l'annulation de l'appelant si le résultat arrive au même instant.
+    asyncio.wait n'annule jamais rien lui-même, donc ne peut rien avaler.
+    """
+    task = asyncio.ensure_future(aw)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=seconds)
+    finally:
+        if not task.done():
+            task.cancel()
+    if not done:
+        raise TimeoutError
+    return task.result()
 
 
 def _enum_name(value: Any) -> str | None:
@@ -63,6 +87,7 @@ class RobotService:
         self._boot = int(time.time())  # évite qu'un navigateur réutilise une ancienne carte après redémarrage
         self._room_names: dict[int, str] = {}
         self._task: asyncio.Task | None = None
+        self._stopping = False
         self._wake = asyncio.Event()
         self._next_map = 0.0
         self._next_slow = 0.0
@@ -71,30 +96,38 @@ class RobotService:
         self._rc_since = 0.0
         self._rc_activity = 0.0
         self.message = "Connexion au robot…"
-        self.last_status_ok = 0.0
-        self.last_error: str | None = None
+        self.online = False  # le dernier relevé d'état a réussi
+        self.last_status_ok = 0.0  # heure du dernier relevé réussi
 
     # ------------------------------------------------------------------ cycle
     async def start(self) -> None:
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
+        # Le drapeau ne suffit pas seul (la boucle peut dormir) et l'annulation non plus :
+        # python-roborock utilise asyncio.wait_for, qui sous Python 3.11 peut avaler
+        # l'annulation. Les deux ensemble, avec un délai borné, garantissent l'arrêt.
+        self._stopping = True
+        self._wake.set()
         if self._task:
             self._task.cancel()
-            try:
-                await self._task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-        if self._cache is not None and hasattr(self._cache, "flush"):
-            try:
-                await self._cache.flush()
-            except Exception:  # noqa: BLE001
-                _LOGGER.debug("Cache flush failed", exc_info=True)
+            await asyncio.wait({self._task}, timeout=STOP_TIMEOUT_S)
+        await self._flush_cache()
         if self._manager:
             await self._manager.close()
 
+    async def _flush_cache(self) -> None:
+        """Enregistre sur disque ce que la bibliothèque a appris (évite de tout redemander au cloud)."""
+        flush = getattr(self._cache, "flush", None)
+        if flush is None:
+            return
+        try:
+            await flush()
+        except Exception:  # noqa: BLE001
+            _LOGGER.warning("Écriture du cache impossible", exc_info=True)
+
     async def _connect(self) -> None:
-        backoff = 5
+        backoff = CONNECT_RETRY_S
         while self._manager is None:
             try:
                 self.message = "Connexion au compte Roborock…"
@@ -113,67 +146,75 @@ class RobotService:
             devices = wanted or devices
         self._device = devices[0]
         _LOGGER.info("Robot sélectionné : %s (%s)", self._device.name, self._device.product.model)
-        if self._cache is not None and hasattr(self._cache, "flush"):
-            await self._cache.flush()
+        await self._flush_cache()
 
     async def _run(self) -> None:
         try:
             await self._connect()
         except RobotError:
             return
-        assert self._device is not None
         while True:
-            props = self._device.v1_properties
-            now = time.monotonic()
-            try:
-                await props.status.refresh()
-                self.last_status_ok = time.time()
-                self.last_error = None
-                self.message = ""
-                if (
-                    self.rc_active
-                    and self._state_name() not in labels.REMOTE_STATES
-                    and time.monotonic() - self._rc_since > RC_SYNC_GRACE_S
-                ):
-                    _LOGGER.info("Le robot a quitté le mode télécommande")
-                    self.rc_active = False
-                if self.rc_active and time.monotonic() - self._rc_activity > RC_IDLE_EXIT_S:
-                    _LOGGER.info("Aucun mouvement depuis %s s : sortie du mode télécommande", RC_IDLE_EXIT_S)
-                    try:
-                        await self.rc_end()
-                    except RobotError:
-                        self.rc_active = False
-            except Exception as err:  # noqa: BLE001
-                self.last_error = str(err) or err.__class__.__name__
-                self.message = "Le robot ne répond pas pour l'instant (Wi-Fi ? éteint ?)."
-                _LOGGER.info("Statut indisponible : %s", err)
-
-            if self.last_status_ok and now >= self._next_slow:
-                await self._refresh_slow(props)
-                self._next_slow = now + SLOW_REFRESH_S
-                if self._cache is not None and hasattr(self._cache, "flush"):
-                    try:
-                        await self._cache.flush()
-                    except Exception:  # noqa: BLE001
-                        _LOGGER.debug("Cache flush failed", exc_info=True)
-            if self.last_status_ok and now >= self._next_map:
-                await self._refresh_map(props)
-                if self._is_remote():
-                    map_delay = MAP_REMOTE_S
-                elif self._is_active():
-                    map_delay = MAP_ACTIVE_S
-                else:
-                    map_delay = MAP_IDLE_S
-                self._next_map = time.monotonic() + map_delay
-
-            delay = STATUS_ACTIVE_S if self._is_active() else STATUS_IDLE_S
-            if not self.last_status_ok:
-                delay = 15
+            await self.tick()
+            if self._stopping:  # annulation peut-être avalée pendant le relevé : voir stop()
+                return
             self._wake.clear()
-            try:
-                await asyncio.wait_for(self._wake.wait(), timeout=delay)
+            try:  # dort jusqu'au prochain relevé, ou moins si une commande réveille la boucle
+                await with_timeout(self._wake.wait(), self._next_delay())
             except TimeoutError:
                 pass
+
+    async def tick(self) -> None:
+        """Un cycle : l'état du robot, puis pièces, consommables et carte quand c'est l'heure."""
+        props = self._device.v1_properties
+        now = time.monotonic()
+        await self._refresh_status(props)
+        if not self.online:
+            return
+        await self._check_remote()
+        if now >= self._next_slow:
+            await self._refresh_slow(props)
+            await self._flush_cache()
+            self._next_slow = now + SLOW_REFRESH_S
+        if now >= self._next_map:
+            await self._refresh_map(props)
+            self._next_map = time.monotonic() + self._map_delay()
+
+    def _next_delay(self) -> float:
+        if not self.online:
+            return STATUS_RETRY_S
+        return STATUS_ACTIVE_S if self._is_active() else STATUS_IDLE_S
+
+    def _map_delay(self) -> float:
+        if self._is_remote():
+            return MAP_REMOTE_S
+        return MAP_ACTIVE_S if self._is_active() else MAP_IDLE_S
+
+    async def _refresh_status(self, props) -> None:
+        try:
+            await props.status.refresh()
+        except Exception as err:  # noqa: BLE001
+            self.online = False
+            self.message = "Le robot ne répond pas pour l'instant (Wi-Fi ? éteint ?)."
+            _LOGGER.info("Statut indisponible : %s", err)
+            return
+        self.online = True
+        self.last_status_ok = time.time()
+        self.message = ""
+
+    async def _check_remote(self) -> None:
+        """Garde rc_active cohérent avec le robot, et coupe la télécommande oubliée."""
+        if not self.rc_active:
+            return
+        since = time.monotonic()
+        if self._state_name() not in labels.REMOTE_STATES and since - self._rc_since > RC_SYNC_GRACE_S:
+            _LOGGER.info("Le robot a quitté le mode télécommande")
+            self.rc_active = False
+        elif since - self._rc_activity > RC_IDLE_EXIT_S:
+            _LOGGER.info("Aucun mouvement depuis %s s : sortie du mode télécommande", RC_IDLE_EXIT_S)
+            try:
+                await self.rc_end()
+            except RobotError:
+                self.rc_active = False
 
     async def _refresh_slow(self, props) -> None:
         try:
@@ -182,11 +223,7 @@ class RobotService:
             _LOGGER.info("Consommables indisponibles : %s", err)
         try:
             await props.rooms.refresh()
-            names = {
-                int(r.segment_id): r.raw_name
-                for r in (props.rooms.rooms or [])
-                if r.raw_name
-            }
+            names = {int(r.segment_id): r.raw_name for r in (props.rooms.rooms or []) if r.raw_name}
             if names != self._room_names:
                 self._room_names = names
                 self._map_raw = None  # force le re-rendu avec les bons noms
@@ -218,7 +255,7 @@ class RobotService:
 
     # ------------------------------------------------------------------ état
     def _state_name(self) -> str | None:
-        if not self._device or not self.last_status_ok:
+        if not self.online:
             return None
         return _enum_name(self._device.v1_properties.status.state)
 
@@ -233,7 +270,7 @@ class RobotService:
 
     def family(self) -> str | None:
         """Famille d'état utilisée par l'interface : cleaning, paused, remote…"""
-        if not self._device or not self.last_status_ok:
+        if not self.online:
             return None
         st = self._device.v1_properties.status
         return self._family(_enum_name(st.state) or "unknown", self._error_name(st))
@@ -280,27 +317,30 @@ class RobotService:
         }
         if not self._device:
             return out
-        out["robot"] = {"name": self._device.name, "model": self._device.product.model}
-        if not self.last_status_ok:
-            return out
         props = self._device.v1_properties
+        out["robot"] = {"name": self._device.name, "model": self._device.product.model}
+        # Plan et pièces sont des données en cache : on les garde même si le robot ne répond plus.
+        if self._map:
+            out["map"] = {"version": self.map_version, **self._map.meta()}
+            out["rooms"] = [{"id": r["id"], "name": r["name"]} for r in self._map.rooms]
+        else:
+            out["rooms"] = [
+                {"id": int(r.segment_id), "name": r.raw_name or f"Pièce {r.segment_id}"}
+                for r in (props.rooms.rooms or [])
+            ]
+        if not self.online:
+            return out
         st = props.status
         state = _enum_name(st.state) or "unknown"
         error = self._error_name(st)
         family = self._family(state, error)
-        charging = False
-        try:
-            charging = bool(st.is_battery_charging)
-        except Exception:  # noqa: BLE001
-            charging = state == "charging"
-
         out["ready"] = True
         out["status"] = {
             "state": state,
             "label": "Télécommande" if family == "remote" else labels.STATES.get(state, labels.humanize(state)),
             "family": family,
             "battery": st.battery,
-            "charging": charging,
+            "charging": bool(st.is_battery_charging),
             "fan": st.fan_power,
             "water": st.water_box_mode,
             "mop_route": st.mop_mode,
@@ -320,36 +360,22 @@ class RobotService:
             "mop_route": self._options(st, "mop_route_options", labels.MOP_ROUTE),
         }
         out["consumables"] = self._consumables(props.consumables)
-        if self._map:
-            out["map"] = {"version": self.map_version, **self._map.meta()}
-            out["rooms"] = [{"id": r["id"], "name": r["name"]} for r in self._map.rooms]
-        else:
-            out["rooms"] = [
-                {"id": int(r.segment_id), "name": r.raw_name or f"Pièce {r.segment_id}"}
-                for r in (props.rooms.rooms or [])
-            ]
         return out
 
     @staticmethod
     def _options(st, attr: str, names: dict[str, str]) -> list[dict[str, Any]]:
-        try:
-            options = getattr(st, attr) or []
-        except Exception:  # noqa: BLE001
-            return []
+        """Réglages proposés par ce modèle, sans doublons ni modes « personnalisé »."""
         result, seen = [], set()
-        for opt in options:
-            value = getattr(opt, "value", None)
-            code = getattr(opt, "code", None)
-            if code is None or value in labels.HIDDEN_OPTIONS or code in seen:
+        for opt in getattr(st, attr):
+            if opt.value in labels.HIDDEN_OPTIONS or opt.code in seen:
                 continue
-            seen.add(code)
-            result.append({"code": code, "label": names.get(value, labels.humanize(value))})
+            seen.add(opt.code)
+            result.append({"code": opt.code, "label": names.get(opt.value, labels.humanize(opt.value))})
         return result
 
     @staticmethod
     def _consumables(cons) -> list[dict[str, Any]]:
-        from roborock.data.v1 import v1_containers as c
-
+        c = v1_containers
         items = [
             ("main_brush", cons.main_brush_time_left, c.MAIN_BRUSH_REPLACE_TIME),
             ("side_brush", cons.side_brush_time_left, c.SIDE_BRUSH_REPLACE_TIME),
@@ -373,7 +399,7 @@ class RobotService:
 
     # ------------------------------------------------------------- commandes
     def _props(self):
-        if not self._device or not self.last_status_ok:
+        if not self.online:
             raise RobotError("Le robot n'est pas joignable pour l'instant.")
         return self._device.v1_properties
 
@@ -399,7 +425,7 @@ class RobotService:
                 await self.rc_end()
             except RobotError:
                 pass
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(RC_END_WAIT_S)
         if action == "start":
             in_cleaning = _enum_name(st.in_cleaning)
             if _enum_name(st.state) == "paused" and in_cleaning == "segment_clean_not_complete":
@@ -419,7 +445,7 @@ class RobotService:
         elif action == "clean_rooms":
             segments = [int(r) for r in rooms or []]
             if not segments:
-                raise RobotError("Choisis au moins une pièce.")
+                raise RobotError("Choisissez au moins une pièce.")
             repeat = max(1, min(3, int(repeat or 1)))
             if repeat == 1:
                 try:
@@ -442,10 +468,7 @@ class RobotService:
         if kind not in commands:
             raise RobotError(f"Réglage inconnu : {kind}")
         await self._send(commands[kind], [int(code)])
-        try:
-            await self._props().status.refresh()
-        except Exception:  # noqa: BLE001
-            pass
+        await self._refresh_status(self._device.v1_properties)  # la page voit le nouveau réglage tout de suite
         self._poke(map_soon=False)
 
     # ------------------------------------------------------- télécommande
@@ -454,7 +477,7 @@ class RobotService:
         self._props()
         if self.family() == "cleaning":
             await self._send(RoborockCommand.APP_PAUSE)
-            await asyncio.sleep(1)
+            await asyncio.sleep(RC_PAUSE_WAIT_S)
         await self._send(RoborockCommand.APP_RC_START)
         self.rc_active = True
         self._rc_seq = 0

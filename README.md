@@ -133,10 +133,8 @@ planté, le robot s'arrête de lui-même. Le mode télécommande se coupe tout s
 sans aucun mouvement (manette ou téléphone). Si le robot était en train de nettoyer, il se met en pause avant de
 passer en télécommande.
 
-Pour vérifier l'installation sans robot ni manette, un test simule les deux :
-`./venv/bin/python tests/test_gamepad.py` (il doit finir par « 15/15 vérifications réussies »).
-Le test du joystick de la page, `tests/test_phone.py`, demande en plus Playwright : il sert
-surtout au développement.
+Pour essayer sans le robot, le mode démo réagit aussi à la manette et au joystick (voir
+« Essayer sans le robot »).
 
 ### Associer une manette Bluetooth
 
@@ -227,8 +225,24 @@ app/labels.py      libellés en français
 app/static/        la page (HTML, CSS, JS, polices, icônes)
 login.py           liaison du compte Roborock
 install.sh         installation sur le Pi
-tests/             tests de la manette et du joystick avec le robot de démo
+tests/             tests automatiques (Python et navigateur), sur le robot de démo
+CLAUDE.md          règles du projet pour Claude Code (tests, simplicité, sécurité)
+Makefile           commandes de développement : make check, make test, make e2e, make demo
 ```
+
+## Développement
+
+Sur un ordinateur (pas besoin du Pi ni du robot) :
+
+```bash
+make install   # environnement de développement, une fois
+make check     # tout vérifier : style, tests Python, tests dans un vrai navigateur
+make demo      # la page avec un faux robot : http://localhost:8081
+```
+
+Chaque ligne du code Python et du JavaScript de la page est exécutée par au moins un test
+(couverture 100 %, vérifiée automatiquement). Les règles à suivre pour modifier le projet,
+avec ou sans Claude Code, sont dans `CLAUDE.md`.
 
 Polices : Bricolage Grotesque et Atkinson Hyperlegible, sous licence SIL Open Font License
 (voir `app/static/fonts/`).

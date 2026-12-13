@@ -7,7 +7,8 @@ const ACCENT = [47, 59, 209];
 const PLASTER = [238, 240, 236];
 const POLL_MS = 2500;
 const POLL_HIDDEN_MS = 20000;
-const MAP_SCALE = 4; // doit correspondre à maprender.MAP_SCALE
+const MAP_SCALE = 4; // = maprender.MAP_SCALE (vérifié par tests/test_contract.py)
+const SEND_EVERY_MS = 200; // télécommande : un ordre toutes les 200 ms, chacun dure gamepad.MOVE_MS
 
 const store = {
   get(key, fallback) {
@@ -47,8 +48,8 @@ const listFr = (() => {
 const num = (n, digits = 0) => Number(n).toLocaleString("fr-FR", { maximumFractionDigits: digits });
 
 function roomName(id) {
-  const r = (S.data?.rooms || []).find((x) => x.id === id);
-  return r ? r.name : `Pièce ${id}`;
+  const room = S.data.rooms.find((r) => r.id === id);
+  return room ? room.name : `Pièce ${id}`; // le robot peut être dans une zone sans nom
 }
 
 function selectionPhrase() {
@@ -122,7 +123,7 @@ async function act(action, extra = {}) {
       S.selected.clear();
       renderSelection();
     } else {
-      toast(DONE[extra.done || action] || "C'est fait");
+      toast(DONE[extra.done || action]);
     }
     ok = true;
   } catch (err) {
@@ -269,59 +270,42 @@ function indexRooms() {
   const { w, h } = S;
   const px = S.base.data;
   S.rooms = S.meta.rooms;
-  const byColor = new Map();
-  S.rooms.forEach((r, i) => byColor.set((r.color[0] << 16) | (r.color[1] << 8) | r.color[2], i + 1));
-  const at = new Uint8Array(w * h);
-  for (let p = 0, i = 0; p < w * h; p++, i += 4) {
-    if (px[i + 3] === 0) continue;
-    const idx = byColor.get((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
-    if (idx) at[p] = idx;
+  const byColor = new Map(S.rooms.map((r, i) => [(r.color[0] << 16) | (r.color[1] << 8) | r.color[2], i + 1]));
+  S.roomAt = new Uint8Array(w * h);
+  for (let p = 0; p < w * h; p++) {
+    const i = p * 4;
+    S.roomAt[p] = byColor.get((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]) || 0;
   }
-  S.roomAt = at;
 
-  // Position des étiquettes : centre de gravité de la pièce, ramené dans la pièce si besoin
-  // (pièces en L), en restant loin des murs.
-  const step = MAP_SCALE;
-  const n = S.rooms.length;
-  const sx = new Float64Array(n + 1), sy = new Float64Array(n + 1), cnt = new Float64Array(n + 1);
-  for (let y = 0; y < h; y += step) {
-    for (let x = 0; x < w; x += step) {
-      const r = at[y * w + x];
-      if (r) { sx[r] += x; sy[r] += y; cnt[r] += 1; }
+  // Étiquette de chaque pièce : le point de la pièce le plus proche de son centre,
+  // à distance des murs quand c'est possible (pièces en L, couloirs).
+  const samples = new Map();
+  for (let y = 0; y < h; y += MAP_SCALE) {
+    for (let x = 0; x < w; x += MAP_SCALE) {
+      const r = S.roomAt[y * w + x];
+      if (!r) continue;
+      if (!samples.has(r)) samples.set(r, []);
+      samples.get(r).push([x, y]);
     }
   }
+  const margin = 10 * MAP_SCALE;
+  const clear = (x, y, r) =>
+    [[0, 0], [margin, 0], [-margin, 0], [0, margin], [0, -margin]].every(([dx, dy]) => roomIndexAt(x + dx, y + dy) === r);
   S.labelAt = new Map();
-  const inside = (x, y, r, margin) => {
-    for (const [dx, dy] of [[0, 0], [margin, 0], [-margin, 0], [0, margin], [0, -margin]]) {
-      const xx = Math.round(x + dx), yy = Math.round(y + dy);
-      if (xx < 0 || yy < 0 || xx >= w || yy >= h || at[yy * w + xx] !== r) return false;
-    }
-    return true;
-  };
-  for (let r = 1; r <= n; r++) {
-    if (!cnt[r]) continue;
-    let cx = sx[r] / cnt[r], cy = sy[r] / cnt[r];
-    const margin = 10 * step;
-    if (!inside(cx, cy, r, margin)) {
-      let best = null, bestD = Infinity;
-      for (let y = 0; y < h; y += step) {
-        for (let x = 0; x < w; x += step) {
-          if (at[y * w + x] !== r) continue;
-          const d = (x - cx) ** 2 + (y - cy) ** 2;
-          if (d < bestD && inside(x, y, r, margin)) { bestD = d; best = [x, y]; }
-        }
-      }
-      if (!best) { // pièce étroite : on accepte n'importe quel pixel de la pièce
-        for (let y = 0; y < h && !best; y += step) {
-          for (let x = 0; x < w; x += step) {
-            if (at[y * w + x] === r) { const d = (x - cx) ** 2 + (y - cy) ** 2; if (d < bestD) { bestD = d; best = [x, y]; } }
-          }
-        }
-      }
-      if (best) [cx, cy] = best;
-    }
-    S.labelAt.set(S.rooms[r - 1].id, { x: cx, y: cy });
+  for (const [r, pts] of samples) {
+    const cx = pts.reduce((sum, p) => sum + p[0], 0) / pts.length;
+    const cy = pts.reduce((sum, p) => sum + p[1], 0) / pts.length;
+    const cost = ([x, y]) => (x - cx) ** 2 + (y - cy) ** 2 + (clear(x, y, r) ? 0 : 1e12);
+    const best = pts.reduce((a, b) => (cost(b) < cost(a) ? b : a));
+    S.labelAt.set(S.rooms[r - 1].id, { x: best[0], y: best[1] });
   }
+}
+
+/* Index (+1) de la pièce sous un pixel de l'image d'origine, 0 si aucune ou hors du plan. */
+function roomIndexAt(x, y) {
+  x = Math.floor(x);
+  y = Math.floor(y);
+  return x >= 0 && y >= 0 && x < S.w && y < S.h ? S.roomAt[y * S.w + x] : 0;
 }
 
 /* Rotation du plan par quarts de tour : de l'image d'origine vers l'écran, et retour. */
@@ -395,8 +379,7 @@ function renderMap() {
 /* Unités du plan par pixel d'écran : pour garder textes et robot lisibles sur mobile. */
 function unitsPerPx() {
   const canvas = $("#map");
-  const shown = canvas.getBoundingClientRect().width;
-  return shown > 0 ? canvas.width / shown : 1;
+  return canvas.width / canvas.getBoundingClientRect().width;
 }
 
 function changed(name, value) {
@@ -429,7 +412,7 @@ function renderOverlay() {
   }
   if (m.robot) {
     const r = Math.max(15, 11 * k);
-    const a = m.robot.a != null ? -m.robot.a : 0;
+    const a = -m.robot.a; // cap du robot, en degrés, sens trigonométrique
     inner += `<g transform="translate(${m.robot.x} ${m.robot.y})">
       <circle class="robot-halo" r="${r}"/>
       <g transform="rotate(${a})">
@@ -440,11 +423,10 @@ function renderOverlay() {
   }
 
   let labels = "";
-  const shownPx = S.w ? ($("#map").getBoundingClientRect().width || 360) : 360;
+  const shownPx = $("#map").getBoundingClientRect().width;
   const basePx = Math.min(17, Math.max(12.5, 11 + shownPx / 150));
   for (const room of S.rooms) {
     const p = S.labelAt.get(room.id);
-    if (!p) continue;
     const [x, y] = toView(p.x, p.y);
     const on = S.selected.has(room.id);
     const fit = fitLabel(room, x, y, basePx * k, 10 * k);
@@ -464,12 +446,7 @@ function textWidth(text, size) {
 }
 function roomSpan(roomIndex, vx, vy) {
   // Largeur de la pièce à hauteur de l'étiquette, dans le sens de lecture à l'écran.
-  const { w, h } = S;
-  const inRoom = (x) => {
-    const [ix, iy] = fromView(x, vy);
-    const xx = Math.floor(ix), yy = Math.floor(iy);
-    return xx >= 0 && yy >= 0 && xx < w && yy < h && S.roomAt[yy * w + xx] === roomIndex;
-  };
+  const inRoom = (x) => roomIndexAt(...fromView(x, vy)) === roomIndex;
   let left = vx, right = vx;
   while (inRoom(left - MAP_SCALE)) left -= MAP_SCALE;
   while (inRoom(right + MAP_SCALE)) right += MAP_SCALE;
@@ -497,21 +474,19 @@ function fitLabel(room, vx, vy, size, minSize) {
 
 function roomFromView(vx, vy) {
   const [x0, y0] = fromView(vx, vy);
-  const { w, h } = S;
-  const look = (x, y) => (x >= 0 && y >= 0 && x < w && y < h ? S.roomAt[Math.floor(y) * w + Math.floor(x)] : 0);
-  let hit = look(x0, y0);
+  let hit = roomIndexAt(x0, y0);
   // Le doigt tombe parfois sur un mur ou une porte : on cherche la pièce la plus proche.
   for (let rad = 3; !hit && rad <= 8 * MAP_SCALE; rad += 3) {
     for (let t = 0; t < 16 && !hit; t++) {
       const ang = (t / 16) * Math.PI * 2;
-      hit = look(x0 + Math.cos(ang) * rad, y0 + Math.sin(ang) * rad);
+      hit = roomIndexAt(x0 + Math.cos(ang) * rad, y0 + Math.sin(ang) * rad);
     }
   }
   return hit ? S.rooms[hit - 1].id : null;
 }
 
 $("#map").addEventListener("click", (e) => {
-  if (!S.base) return;
+  // Le plan n'est cliquable qu'une fois affiché (le cadre est masqué avant).
   const canvas = e.currentTarget;
   const rect = canvas.getBoundingClientRect();
   const vx = ((e.clientX - rect.left) * canvas.width) / rect.width;
@@ -579,38 +554,43 @@ function cleanRoomsAction(prefix = "Nettoyer") {
   return { text: `${prefix} ${label}`, run: () => act("clean_rooms", { rooms: [...S.selected], repeat: S.repeat, label }) };
 }
 
+/* Chaque commande est définie une seule fois ; renderControls choisit lesquelles montrer. */
+const BUTTONS = {
+  cleanAll: { text: "Tout nettoyer", run: () => act("start") },
+  pause: { text: "Mettre en pause", run: () => act("pause") },
+  resume: { text: "Reprendre", run: () => act("start", { done: "resume" }) },
+  stop: { text: "Arrêter", run: () => act("stop") },
+  home: { text: "Rentrer à la base", run: () => act("home") },
+  locate: { text: "Faire sonner", run: () => act("locate") },
+  remote: { text: "Télécommander", run: () => startDriving() },
+  remoteHere: { text: "Télécommander depuis cet écran", run: () => openDrive() },
+  stopRemote: { text: "Arrêter le pilotage", tone: "pause", run: () => stopDriving() },
+};
+
 function renderControls() {
   const st = S.data?.status;
   const ready = !!(S.data?.ready && st) && !S.offline;
   const fam = st?.family;
-  const primary = $("#primary");
+  const B = BUTTONS;
+  const instead = S.selected.size ? [{ ...cleanRoomsAction("Nettoyer plutôt"), cls: "instead" }] : [];
   let main;
-  const extra = [];
-  const remoteBtn = { text: "Télécommander", run: startDriving };
+  let extra;
   if (fam === "remote") {
-    main = { text: "Arrêter le pilotage", tone: "pause", run: stopDriving };
-    if (!drive.open) extra.push({ text: "Télécommander depuis cet écran", run: () => openDrive() });
-    extra.push({ text: "Rentrer à la base", run: () => act("home") });
-    extra.push({ text: "Faire sonner", run: () => act("locate") });
+    main = B.stopRemote;
+    extra = drive.open ? [B.home, B.locate] : [B.remoteHere, B.home, B.locate];
   } else if (fam === "cleaning") {
-    main = { text: "Mettre en pause", tone: "pause", run: () => act("pause") };
-    if (S.selected.size) extra.push({ ...cleanRoomsAction("Nettoyer plutôt"), cls: "instead" });
-    extra.push({ text: "Rentrer à la base", run: () => act("home") });
-    extra.push({ text: "Faire sonner", run: () => act("locate") });
-    extra.push(remoteBtn);
+    main = { ...B.pause, tone: "pause" };
+    extra = [...instead, B.home, B.locate, B.remote];
   } else if (fam === "paused") {
-    main = { text: "Reprendre", run: () => act("start", { done: "resume" }) };
-    if (S.selected.size) extra.push({ ...cleanRoomsAction("Nettoyer plutôt"), cls: "instead" });
-    extra.push({ text: "Rentrer à la base", run: () => act("home") });
-    extra.push({ text: "Arrêter", run: () => act("stop") });
-    extra.push(remoteBtn);
+    main = B.resume;
+    extra = [...instead, B.home, B.stop, B.remote];
   } else {
-    main = S.selected.size ? cleanRoomsAction() : { text: "Tout nettoyer", run: () => act("start") };
-    if (fam === "returning") extra.push({ text: "Mettre en pause", run: () => act("pause") });
-    else if (fam !== "docked") extra.push({ text: "Rentrer à la base", run: () => act("home") });
-    extra.push({ text: "Faire sonner", run: () => act("locate") });
-    extra.push(remoteBtn);
+    main = S.selected.size ? cleanRoomsAction() : B.cleanAll;
+    extra = [B.locate, B.remote];
+    if (fam === "returning") extra.unshift(B.pause);
+    else if (fam !== "docked") extra.unshift(B.home);
   }
+  const primary = $("#primary");
   primary.hidden = fam === "remote" && drive.open; // le panneau a déjà son bouton d'arrêt
   primary.textContent = S.busy ? "Envoi…" : main.text;
   primary.dataset.tone = main.tone || "";
@@ -619,7 +599,7 @@ function renderControls() {
 
   const sec = $("#secondary");
   S.secondary = extra;
-  if (!changed("secondary", [ready, S.busy, drive.open, extra.map((b) => [b.text, b.cls || ""])])) return;
+  if (!changed("secondary", [ready, S.busy, extra.map((b) => [b.text, b.cls || ""])])) return;
   sec.innerHTML = "";
   if (!ready) return;
   for (const [i, b] of extra.entries()) {
@@ -628,7 +608,7 @@ function renderControls() {
     el.textContent = b.text;
     if (b.cls) el.className = b.cls;
     el.disabled = S.busy;
-    el.onclick = () => S.secondary[i]?.run();  // toujours l'action à jour
+    el.onclick = () => S.secondary[i].run(); // toujours l'action à jour
     sec.append(el);
   }
 }
@@ -659,8 +639,8 @@ function renderSettings() {
 
 document.querySelectorAll(".seg[data-kind]").forEach((seg) => {
   seg.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-code]");
-    if (!btn || btn.disabled) return;
+    const btn = e.target.closest("[data-code]"); // un bouton désactivé n'émet pas de clic
+    if (!btn) return;
     const kind = seg.dataset.kind;
     const code = Number(btn.dataset.code);
     pendingOption[kind] = code;
@@ -788,12 +768,11 @@ async function driveLoop() {
     }
     drive.moving = moving;
     if (!moving) return;
-    await sleep(Math.max(0, 200 - (performance.now() - started)));
+    await sleep(Math.max(0, SEND_EVERY_MS - (performance.now() - started)));
   }
-  if (drive.moving) {
-    drive.moving = false;
-    post("/api/rc/move", { forward: 0, turn: 0 }).catch(() => {});
-  }
+  // Panneau fermé en roulant : rien à envoyer, la sortie de télécommande arrête le robot
+  // et chaque mouvement expire de lui-même au bout de 0,6 s.
+  drive.moving = false;
 }
 
 const stickEl = $("#stick");

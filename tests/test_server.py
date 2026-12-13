@@ -1,0 +1,263 @@
+"""API web : chaque route, chaque erreur, le démarrage et l'arrêt du serveur."""
+
+import asyncio
+import json
+import logging
+import sys
+
+import pytest
+from helpers import make_opts, refresh
+from roborock.data.v1 import RoborockStateCode as S
+
+from app import gamepad, robot, server
+from app.demo import DEMO_USER_DATA
+
+
+@pytest.fixture
+async def unconfigured(aiohttp_client, tmp_path):
+    """Serveur sans compte Roborock relié."""
+    return await aiohttp_client(server.make_app(make_opts(tmp_path)))
+
+
+def write_session(tmp_path, **extra):
+    data = {"username": "romain@example.com", "user_data": DEMO_USER_DATA.as_dict(), **extra}
+    (tmp_path / "session.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+# ------------------------------------------------------------ pages
+
+
+async def test_page_and_static_files(unconfigured):
+    r = await unconfigured.get("/")
+    assert r.status == 200 and "Robot aspirateur" in await r.text()
+    assert r.headers["Cache-Control"] == "no-cache"
+    for path in (
+        "/static/app.js",
+        "/static/style.css",
+        "/static/manifest.webmanifest",
+        "/static/fonts/bricolage.woff2",
+    ):
+        assert (await unconfigured.get(path)).status == 200, path
+
+
+# ------------------------------------------------------- sans compte
+
+
+async def test_setup_needed(unconfigured):
+    data = await (await unconfigured.get("/api/state")).json()
+    assert data["setup_needed"] is True and "login.py" in data["message"]
+    for method, path in (
+        ("GET", "/api/map.png"),
+        ("POST", "/api/action"),
+        ("POST", "/api/option"),
+        ("POST", "/api/rc/move"),
+    ):
+        r = await unconfigured.request(method, path, json={})
+        assert r.status == 503
+        assert "login.py" in (await r.json())["error"]
+
+
+def test_load_session(tmp_path):
+    assert server.load_session(tmp_path) is None
+    write_session(tmp_path, base_url="https://euiot.roborock.com")
+    params = server.load_session(tmp_path)
+    assert params.username == "romain@example.com"
+    assert params.base_url == "https://euiot.roborock.com"
+    assert params.user_data.rriot.u == DEMO_USER_DATA.rriot.u
+
+
+async def test_with_session_the_service_starts(aiohttp_client, tmp_path, monkeypatch):
+    write_session(tmp_path)
+    started = asyncio.Event()
+
+    async def never_answers(params, cache=None):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(robot, "create_device_manager", never_answers)
+    app = server.make_app(make_opts(tmp_path, robot="Roborock S7"))
+    client = await aiohttp_client(app)
+    await asyncio.wait_for(started.wait(), 2)
+    service = app[server.SERVICE]
+    assert service._robot_name == "Roborock S7"
+    assert service._cache is not None
+    data = await (await client.get("/api/state")).json()
+    assert data["ready"] is False and data["message"] == "Connexion au compte Roborock…"
+
+
+async def test_empty_cache_file_does_not_block_startup(aiohttp_client, fast, tmp_path, monkeypatch):
+    """Régression (vu sur le Pi) : un cache vidé par une écriture interrompue bloquait la connexion
+    pour toujours (« Connexion au compte Roborock impossible (Ran out of input) »)."""
+    write_session(tmp_path)
+    (tmp_path / "cache.pkl").write_bytes(b"")
+    connected = asyncio.Event()
+
+    async def create(params, cache=None):
+        await cache.get()  # la vraie bibliothèque lit le cache dès le début
+        connected.set()
+        await asyncio.Event().wait()  # la suite ne concerne pas ce test
+
+    monkeypatch.setattr(robot, "create_device_manager", create)
+    app = server.make_app(make_opts(tmp_path))
+    await aiohttp_client(app)
+    async with asyncio.timeout(2):
+        await connected.wait()
+    assert "impossible" not in app[server.SERVICE].message
+
+
+# ------------------------------------------------------------ état
+
+
+async def test_state(demo):
+    r = await demo.client.get("/api/state")
+    assert r.headers["Cache-Control"] == "no-store"
+    data = await r.json()
+    assert data["ready"] and data["status"]["family"] == "docked"
+    assert data["gamepad"] is None  # serveur lancé avec --no-gamepad
+
+
+async def test_map_png(demo):
+    r = await demo.client.get("/api/map.png?v=1")
+    assert r.status == 200 and r.content_type == "image/png"
+    assert "immutable" in r.headers["Cache-Control"]
+    assert (await r.read()).startswith(b"\x89PNG")
+    demo.service._map = None
+    assert (await demo.client.get("/api/map.png")).status == 404
+
+
+# ------------------------------------------------------------ commandes
+
+
+async def test_action(demo):
+    r = await demo.client.post("/api/action", json={"action": "clean_rooms", "rooms": ["17"], "repeat": "2"})
+    assert r.status == 200 and await r.json() == {"ok": True}
+    assert demo.sent[-1] == ("app_segment_clean", [{"segments": [17], "repeat": 2}])
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        ({"action": "clean_rooms", "rooms": []}, 409),
+        ({"action": "dance"}, 409),
+        ({"action": "clean_rooms", "rooms": ["salon"]}, 400),
+        ({"action": "clean_rooms", "rooms": [16], "repeat": "x"}, 400),
+        ({"action": "clean_rooms", "rooms": 16}, 400),
+    ],
+)
+async def test_action_errors(demo, body, status):
+    r = await demo.client.post("/api/action", json=body)
+    assert r.status == status and (await r.json())["error"]
+
+
+async def test_invalid_json(demo):
+    assert (await demo.client.post("/api/action", data="pas du json")).status == 400
+    assert (await demo.client.post("/api/action", json=[1, 2])).status == 400
+
+
+async def test_option(demo):
+    r = await demo.client.post("/api/option", json={"kind": "fan", "code": 104})
+    assert r.status == 200 and demo.world.sim.status.fan_power == 104
+    assert (await demo.client.post("/api/option", json={"kind": "fan"})).status == 400
+    assert (await demo.client.post("/api/option", json={"kind": "fan", "code": "fort"})).status == 400
+    assert (await demo.client.post("/api/option", json={"kind": "couleur", "code": 1})).status == 409
+
+
+# ------------------------------------------------------------ télécommande
+
+
+async def test_rc_move(demo):
+    r = await demo.client.post("/api/rc/move", json={"forward": 1, "turn": 0})
+    assert r.status == 409  # pas en mode télécommande
+    await demo.client.post("/api/action", json={"action": "rc_start"})
+    assert demo.world.sim.status.state == S.remote_control_active
+    r = await demo.client.post("/api/rc/move", json={"forward": 1, "turn": 0, "fast": True})
+    assert r.status == 200
+    assert demo.world.rc_log[-1]["velocity"] == 0.29 and demo.world.rc_log[-1]["duration"] == gamepad.MOVE_MS
+    await demo.client.post("/api/rc/move", json={"forward": 0, "turn": 0})
+    assert demo.world.rc_log[-1]["velocity"] == 0 and demo.world.rc_log[-1]["duration"] == gamepad.STOP_MS
+    assert (await demo.client.post("/api/rc/move", json={"forward": "vite"})).status == 400
+
+
+async def test_rc_move_respects_invert_setting(demo, monkeypatch):
+    await demo.service.rc_start()
+    await demo.client.post("/api/rc/move", json={"forward": 0, "turn": 1})
+    normal = demo.world.rc_log[-1]["omega"]
+    monkeypatch.setenv("ROBOROCK_PAD_INVERT_TURN", "1")
+    await demo.client.post("/api/rc/move", json={"forward": 0, "turn": 1})
+    assert normal < 0 < demo.world.rc_log[-1]["omega"]
+
+
+async def test_rc_move_timeout(demo, monkeypatch):
+    await demo.service.rc_start()
+    monkeypatch.setattr(server, "RC_MOVE_TIMEOUT_S", 0.01)
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(demo.service, "rc_move", slow)
+    r = await demo.client.post("/api/rc/move", json={"forward": 1})
+    assert r.status == 504 and "lentement" in (await r.json())["error"]
+
+
+async def test_state_after_commands(demo):
+    await demo.client.post("/api/action", json={"action": "start"})
+    await refresh(demo)
+    data = await (await demo.client.get("/api/state")).json()
+    assert data["status"]["family"] == "cleaning"
+
+
+# ------------------------------------------------------------ manette
+
+
+async def test_gamepad_is_reported_and_stopped(aiohttp_client, fast, tmp_path, monkeypatch):
+    monkeypatch.setattr(gamepad, "evdev", None)  # pas de lecteur : le module ne fait qu'exposer son état
+    app = server.make_app(make_opts(tmp_path, demo=True, no_gamepad=False))
+    client = await aiohttp_client(app)
+    data = await (await client.get("/api/state")).json()
+    assert data["gamepad"] == {"available": False, "connected": False, "name": None, "driving": False}
+    pad = app[server.GAMEPAD]
+    stopped = []
+    original = pad.stop
+
+    async def spy_stop():
+        stopped.append(1)
+        await original()
+
+    pad.stop = spy_stop
+    await client.close()
+    assert stopped == [1]
+
+
+# ------------------------------------------------------------ lancement
+
+
+def test_main(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(
+        server.web, "run_app", lambda app, host, port, print: seen.update(app=app, host=host, port=port)
+    )
+    monkeypatch.setattr(server.logging, "basicConfig", lambda **kw: seen.update(level=kw["level"]))
+    data_dir = tmp_path / "nouveau"
+    monkeypatch.setattr(
+        sys, "argv", ["server", "--demo", "--port", "9000", "--data-dir", str(data_dir), "--no-gamepad", "--debug"]
+    )
+    server.main()
+    assert seen["port"] == 9000 and seen["host"] == "0.0.0.0"
+    assert data_dir.is_dir()
+    opts = seen["app"][server.OPTIONS]
+    assert opts.demo and opts.no_gamepad
+    assert seen["level"] == logging.DEBUG
+
+
+def test_main_defaults_from_environment(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(server.web, "run_app", lambda app, host, port, print: seen.update(app=app, port=port))
+    monkeypatch.setattr(server.logging, "basicConfig", lambda **kw: seen.update(level=kw["level"]))
+    monkeypatch.setenv("ROBOROCK_WEB_PORT", "8123")
+    monkeypatch.setenv("ROBOROCK_WEB_DATA", str(tmp_path))
+    monkeypatch.setenv("ROBOROCK_ROBOT_NAME", "Roborock S7")
+    monkeypatch.setattr(sys, "argv", ["server"])
+    server.main()
+    opts = seen["app"][server.OPTIONS]
+    assert seen["port"] == 8123 and opts.robot == "Roborock S7" and opts.data_dir == tmp_path
+    assert not opts.demo and seen["level"] == logging.INFO

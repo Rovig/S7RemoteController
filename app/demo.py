@@ -25,7 +25,11 @@ from roborock.testing.v1_simulator import DEFAULT_STATUS, V1VacuumSimulator
 CELL_MM = 50
 LEFT = 400  # décalage de l'image en cellules (comme sur un vrai robot)
 TOP = 400
-W, H = 204, 164  # cellules, murs extérieurs compris
+# L'appartement fait 204 × 164 cellules (5 cm), entouré d'une bande « dehors »
+# (transparente sur le plan), comme sur la carte d'un vrai robot.
+M = 6
+APT_W, APT_H = 204, 164
+W, H = APT_W + 2 * M, APT_H + 2 * M
 
 ROOMS = {
     16: "Salon",
@@ -34,36 +38,60 @@ ROOMS = {
     19: "Chambre des enfants",
     20: "Entrée",
     21: "Salle de bain",
+    22: "WC",
 }
 
-# Rectangles (x0, y0, x1, y1) en cellules, repère écran (y vers le bas).
+
+def _shift(rect: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    x0, y0, x1, y1 = rect
+    return x0 + M, y0 + M, x1 + M, y1 + M
+
+
+# Rectangles (x0, y0, x1, y1) en cellules dans l'appartement, repère écran (y vers le bas).
 _ROOM_RECTS = {
-    16: [(2, 2, 117, 82), (2, 82, 42, 107)],
-    17: [(117, 2, 202, 52)],
-    20: [(117, 52, 202, 82), (42, 82, 202, 107)],
-    18: [(2, 107, 82, 162)],
-    19: [(82, 107, 147, 162)],
-    21: [(147, 107, 202, 162)],
+    room: [_shift(r) for r in rects]
+    for room, rects in {
+        16: [(2, 2, 117, 82), (2, 82, 42, 107)],
+        17: [(117, 2, 202, 52)],
+        20: [(117, 52, 202, 82), (42, 82, 202, 107)],
+        18: [(2, 107, 82, 162)],
+        19: [(82, 107, 147, 162)],
+        21: [(147, 107, 202, 162)],
+        22: [(187, 53, 202, 71)],  # petite pièce : sert aussi à tester les noms trop longs
+    }.items()
 }
 _WALLS = [
-    (0, 0, W, 2), (0, H - 2, W, H), (0, 0, 2, H), (W - 2, 0, W, H),  # extérieur
-    (116, 2, 118, 82),   # salon | cuisine/entrée
-    (118, 51, 202, 53),  # cuisine | entrée
-    (2, 106, 202, 108),  # couloir | chambres
-    (81, 108, 83, 162),  # chambre | chambre
-    (146, 108, 148, 162),  # chambre enfants | sdb
-    (2, 81, 42, 83),     # bas du salon
-    (41, 83, 43, 106),
+    _shift(r)
+    for r in [
+        (0, 0, APT_W, 2),
+        (0, APT_H - 2, APT_W, APT_H),
+        (0, 0, 2, APT_H),
+        (APT_W - 2, 0, APT_W, APT_H),  # extérieur
+        (116, 2, 118, 82),  # salon | cuisine/entrée
+        (118, 51, 202, 53),  # cuisine | entrée
+        (2, 106, 202, 108),  # couloir | chambres
+        (81, 108, 83, 162),  # chambre | chambre
+        (146, 108, 148, 162),  # chambre enfants | sdb
+        (2, 81, 42, 83),  # bas du salon
+        (41, 83, 43, 106),
+        (185, 53, 187, 73),  # wc | entrée
+        (185, 71, 202, 73),
+    ]
 ]
 _DOORS = [  # ouvertures (rectangle, pièce qui remplit l'ouverture)
-    ((116, 60, 118, 78), 20),
-    ((150, 51, 168, 53), 17),
-    ((20, 106, 36, 108), 18),
-    ((100, 106, 116, 108), 19),
-    ((160, 106, 176, 108), 21),
-    ((41, 86, 43, 102), 20),
+    (_shift(r), room)
+    for r, room in [
+        ((116, 60, 118, 78), 20),
+        ((150, 51, 168, 53), 17),
+        ((20, 106, 36, 108), 18),
+        ((100, 106, 116, 108), 19),
+        ((160, 106, 176, 108), 21),
+        ((41, 86, 43, 102), 20),
+        ((185, 58, 187, 66), 22),
+    ]
 ]
-CHARGER = (60, 4)  # cellules, contre le mur du haut du salon
+CHARGER = (60 + M, 4 + M)  # contre le mur du haut du salon
+STEP_S = 1.0  # une étape de simulation par seconde
 
 
 def _grid() -> list[bytearray]:
@@ -244,41 +272,49 @@ class DemoWorld:
     def start(self) -> None:
         self._task = asyncio.get_running_loop().create_task(self._loop())
 
+    def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+
     async def _loop(self) -> None:
-        cleaning = {RoborockStateCode.cleaning, RoborockStateCode.segment_cleaning}
         while True:
-            await asyncio.sleep(1)
-            st = self.sim.status
-            if st.state in cleaning:
-                if self.route:
-                    for _ in range(4):
-                        if not self.route:
-                            break
-                        x, y = self.route.pop(0)
-                        angle = 0
-                        if self.path:
-                            px, py = self.path[-1]
-                            angle = 0 if x >= px else 180
-                        self.path.append((x, y))
-                        self.robot = (x, y, angle)
-                    st.clean_time = (st.clean_time or 0) + 15
-                    st.clean_area = (st.clean_area or 0) + 180_000
-                    st.battery = max(15, (st.battery or 100) - (1 if st.clean_time % 120 == 0 else 0))
-                else:
-                    st.state = RoborockStateCode.returning_home
-            elif st.state == RoborockStateCode.returning_home:
-                tx, ty = CHARGER[0], CHARGER[1] + 5
-                x, y, _ = self.robot
-                dx, dy = tx - x, ty - y
-                dist = (dx * dx + dy * dy) ** 0.5
-                if dist < 6:
-                    self.robot = (tx, ty, 90)
-                    st.state = RoborockStateCode.charging
-                    self.sim.mode = "global"
-                else:
-                    self.robot = (x + dx / dist * 6, y + dy / dist * 6, 0)
-            elif st.state == RoborockStateCode.charging and (st.battery or 0) < 100:
-                st.battery = min(100, (st.battery or 0) + 1)
+            await asyncio.sleep(STEP_S)
+            self.step()
+
+    def step(self) -> None:
+        """Une seconde de simulation."""
+        st = self.sim.status
+        if st.state in (RoborockStateCode.cleaning, RoborockStateCode.segment_cleaning):
+            self._step_cleaning(st)
+        elif st.state == RoborockStateCode.returning_home:
+            self._step_returning(st)
+        elif st.state == RoborockStateCode.charging:
+            st.battery = min(100, (st.battery or 0) + 1)
+
+    def _step_cleaning(self, st) -> None:
+        if not self.route:
+            st.state = RoborockStateCode.returning_home
+            return
+        for x, y in self.route[:4]:
+            angle = 0 if not self.path or x >= self.path[-1][0] else 180
+            self.path.append((x, y))
+            self.robot = (x, y, angle)
+        del self.route[:4]
+        st.clean_time = (st.clean_time or 0) + 15
+        st.clean_area = (st.clean_area or 0) + 180_000
+        if st.clean_time % 120 == 0:
+            st.battery = max(15, (st.battery or 100) - 1)
+
+    def _step_returning(self, st) -> None:
+        tx, ty = CHARGER[0], CHARGER[1] + 5
+        x, y, _ = self.robot
+        dist = math.hypot(tx - x, ty - y)
+        if dist < 6:
+            self.robot = (tx, ty, 90)
+            st.state = RoborockStateCode.charging
+            self.sim.mode = "global"
+        else:
+            self.robot = (x + (tx - x) / dist * 6, y + (ty - y) / dist * 6, 0)
 
 
 class _DemoWebApi:
@@ -295,12 +331,6 @@ class _DemoWebApi:
 
     async def get_shared_device_rooms(self, device_id: str) -> list[HomeDataRoom]:
         return []
-
-    async def get_routines(self, device_id: str) -> list:
-        return []
-
-    async def execute_routine(self, scene_id: int) -> None:
-        return None
 
 
 @contextlib.contextmanager

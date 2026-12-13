@@ -6,7 +6,6 @@ Lancement :  python -m app.server [--port 8080] [--demo]
 from __future__ import annotations
 
 import argparse
-import asyncio
 import contextlib
 import json
 import logging
@@ -15,8 +14,14 @@ import pathlib
 from typing import Any
 
 from aiohttp import web
+from roborock.data import UserData
+from roborock.devices.cache import InMemoryCache
+from roborock.devices.device_manager import UserParams
 
-from .robot import RobotError, RobotService
+from . import gamepad
+from .cache import SafeFileCache
+from .demo import DEMO_USER_DATA, demo_cloud
+from .robot import RobotError, RobotService, with_timeout
 
 _LOGGER = logging.getLogger("roborock_web")
 STATIC = pathlib.Path(__file__).parent / "static"
@@ -26,12 +31,13 @@ SERVICE = web.AppKey("service", object)
 STACK = web.AppKey("stack", contextlib.ExitStack)
 OPTIONS = web.AppKey("options", argparse.Namespace)
 GAMEPAD = web.AppKey("gamepad", object)
+DEMO_WORLD = web.AppKey("demo_world", object)
 
 
-def load_session(data_dir: pathlib.Path):
-    from roborock.data import UserData
-    from roborock.devices.device_manager import UserParams
+RC_MOVE_TIMEOUT_S = 2
 
+
+def load_session(data_dir: pathlib.Path) -> UserParams | None:
     path = data_dir / "session.json"
     if not path.exists():
         return None
@@ -48,14 +54,12 @@ async def on_startup(app: web.Application) -> None:
     stack = contextlib.ExitStack()
     app[STACK] = stack
     service: RobotService | None = None
+    app[DEMO_WORLD] = None
     if opts.demo:
-        from roborock.devices.cache import InMemoryCache
-        from roborock.devices.device_manager import UserParams
-
-        from .demo import DEMO_USER_DATA, demo_cloud
-
         world = stack.enter_context(demo_cloud())
         world.start()
+        stack.callback(world.stop)
+        app[DEMO_WORLD] = world
         service = RobotService(
             UserParams(username="demo@example.com", user_data=DEMO_USER_DATA),
             cache=InMemoryCache(),
@@ -64,17 +68,13 @@ async def on_startup(app: web.Application) -> None:
     else:
         params = load_session(opts.data_dir)
         if params is not None:
-            from roborock.devices.file_cache import FileCache
-
-            cache = FileCache(opts.data_dir / "cache.pkl")
+            cache = SafeFileCache(opts.data_dir / "cache.pkl")
             service = RobotService(params, cache=cache, robot_name=opts.robot or None)
     app[SERVICE] = service
     app[GAMEPAD] = None
     if service:
         await service.start()
         if not opts.no_gamepad:
-            from . import gamepad
-
             pad = gamepad.create(service)
             await pad.start()
             app[GAMEPAD] = pad
@@ -93,7 +93,7 @@ def _service(request: web.Request) -> RobotService:
     service = request.app[SERVICE]
     if service is None:
         raise web.HTTPServiceUnavailable(
-            text=json.dumps({"error": "Compte Roborock pas encore relié. Lance login.py sur le Pi."}),
+            text=json.dumps({"error": "Compte Roborock pas encore relié : lancez login.py sur le Raspberry Pi."}),
             content_type="application/json",
         )
     return service
@@ -110,7 +110,7 @@ async def api_state(request: web.Request) -> web.Response:
             {
                 "ready": False,
                 "setup_needed": True,
-                "message": "Le compte Roborock n'est pas encore relié. Sur le Pi, lance : ./venv/bin/python login.py",
+                "message": "Le compte Roborock n'est pas encore relié. Sur le Raspberry Pi, lancez : ./venv/bin/python login.py",
             }
         )
     data = service.snapshot()
@@ -145,11 +145,12 @@ async def api_action(request: web.Request) -> web.Response:
     service = _service(request)
     data = await _json(request)
     try:
-        await service.action(
-            str(data.get("action", "")),
-            rooms=data.get("rooms") or [],
-            repeat=int(data.get("repeat") or 1),
-        )
+        rooms = [int(r) for r in data.get("rooms") or []]
+        repeat = int(data.get("repeat") or 1)
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Valeur invalide"}, status=400)
+    try:
+        await service.action(str(data.get("action", "")), rooms=rooms, repeat=repeat)
     except RobotError as err:
         return web.json_response({"error": str(err)}, status=409)
     _LOGGER.info("Action %s depuis %s", data.get("action"), request.remote)
@@ -170,8 +171,6 @@ async def api_option(request: web.Request) -> web.Response:
 
 async def api_rc_move(request: web.Request) -> web.Response:
     """Un pas de télécommande depuis la page : {forward, turn} entre -1 et 1, fast."""
-    from . import gamepad
-
     service = _service(request)
     data = await _json(request)
     try:
@@ -182,10 +181,10 @@ async def api_rc_move(request: web.Request) -> web.Response:
     velocity, omega = gamepad.to_motion(forward, turn, bool(data.get("fast")), gamepad.invert_turn_setting())
     duration = gamepad.MOVE_MS if (velocity or omega) else gamepad.STOP_MS
     try:
-        await asyncio.wait_for(service.rc_move(velocity, omega, duration, strict=True), timeout=2)
+        await with_timeout(service.rc_move(velocity, omega, duration, strict=True), RC_MOVE_TIMEOUT_S)
     except RobotError as err:
         return web.json_response({"error": str(err)}, status=409)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return web.json_response({"error": "Le robot répond trop lentement."}, status=504)
     return web.json_response({"ok": True})
 
@@ -209,8 +208,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Interface web locale pour Roborock S7")
     parser.add_argument("--host", default=os.environ.get("ROBOROCK_WEB_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("ROBOROCK_WEB_PORT", "8080")))
-    parser.add_argument("--data-dir", type=pathlib.Path, default=pathlib.Path(os.environ.get("ROBOROCK_WEB_DATA", ROOT / "data")))
-    parser.add_argument("--robot", default=os.environ.get("ROBOROCK_ROBOT_NAME", ""), help="Nom du robot si le compte en a plusieurs")
+    parser.add_argument(
+        "--data-dir", type=pathlib.Path, default=pathlib.Path(os.environ.get("ROBOROCK_WEB_DATA", ROOT / "data"))
+    )
+    parser.add_argument(
+        "--robot", default=os.environ.get("ROBOROCK_ROBOT_NAME", ""), help="Nom du robot si le compte en a plusieurs"
+    )
     parser.add_argument("--demo", action="store_true", help="Faux robot pour essayer l'interface")
     parser.add_argument("--no-gamepad", action="store_true", help="Ne pas chercher de manette")
     parser.add_argument("--debug", action="store_true")

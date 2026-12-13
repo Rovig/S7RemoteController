@@ -15,16 +15,23 @@ import os
 import pathlib
 import sys
 
+from roborock.devices.device_manager import UserParams, create_device_manager
+from roborock.exceptions import RoborockException
+from roborock.web_api import RoborockApiClient
+
 ROOT = pathlib.Path(__file__).resolve().parent
 DATA = pathlib.Path(os.environ.get("ROBOROCK_WEB_DATA", ROOT / "data"))
 
 
-async def main() -> int:
-    from roborock.devices.device_manager import UserParams, create_device_manager
-    from roborock.exceptions import RoborockException
-    from roborock.web_api import RoborockApiClient
+def save_session(path: pathlib.Path, session: dict) -> None:
+    """Écrit la session lisible par ce seul utilisateur (0600 dès la création)."""
+    path.touch(mode=0o600, exist_ok=True)
+    path.chmod(0o600)
+    path.write_text(json.dumps(session, indent=2), encoding="utf-8")
 
-    DATA.mkdir(parents=True, exist_ok=True)
+
+async def main(data_dir: pathlib.Path = DATA) -> int:
+    data_dir.mkdir(parents=True, exist_ok=True)
     print("Liaison du compte Roborock\n")
     email = input("E-mail du compte Roborock (celui de l'application) : ").strip()
     if not email:
@@ -45,16 +52,13 @@ async def main() -> int:
         print(f"\nConnexion refusée : {err}")
         return 1
 
-    base_url = None
     try:
         base_url = await client.base_url
-    except Exception:  # noqa: BLE001
-        pass
+    except RoborockException:  # facultatif : retrouvée plus tard à partir de l'e-mail
+        base_url = None
 
-    session = {"username": email, "base_url": base_url, "user_data": user_data.as_dict()}
-    path = DATA / "session.json"
-    path.write_text(json.dumps(session, indent=2), encoding="utf-8")
-    os.chmod(path, 0o600)
+    path = data_dir / "session.json"
+    save_session(path, {"username": email, "base_url": base_url, "user_data": user_data.as_dict()})
     print(f"\nCompte relié. Session enregistrée dans {path}")
 
     print("\nRecherche des robots…")
@@ -69,7 +73,7 @@ async def main() -> int:
     except Exception as err:  # noqa: BLE001
         print(f"  Liste des robots indisponible pour l'instant ({err}). Ce n'est pas bloquant.")
 
-    print("\nC'est fini. Redémarre le service : sudo systemctl restart roborock-web")
+    print("\nC'est fini. Redémarrez le service : sudo systemctl restart roborock-web")
     return 0
 
 

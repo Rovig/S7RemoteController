@@ -25,34 +25,33 @@ import os
 import time
 from typing import Any
 
-from .robot import RobotError, RobotService
+from .robot import STOP_TIMEOUT_S, RobotError, RobotService, with_timeout
 
 _LOGGER = logging.getLogger(__name__)
 
 try:  # evdev n'existe que sous Linux
     import evdev
-    from evdev import ecodes
-except ImportError:  # pragma: no cover - dépend de la plateforme
+except ImportError:  # pragma: no cover - dépend de la plateforme (Mac, Windows)
     evdev = None
-    ecodes = None
 
-TICK_S = 0.2           # cadence d'envoi des mouvements
-MOVE_MS = 600          # durée de chaque mouvement (le robot s'arrête après)
+TICK_S = 0.2  # cadence d'envoi des mouvements
+MOVE_MS = 600  # durée de chaque mouvement (le robot s'arrête après)
 STOP_MS = 100
-MAX_SPEED = 0.29       # m/s, limite du robot
-NORMAL_FACTOR = 0.55   # vitesse sans la gâchette
-TURN_NORMAL = 1.6      # rad/s (environ 90°/s)
+MAX_SPEED = 0.29  # m/s, limite du robot
+NORMAL_FACTOR = 0.55  # vitesse sans la gâchette
+TURN_NORMAL = 1.6  # rad/s (environ 90°/s)
 TURN_FAST = 2.8
 DEADZONE = 0.18
 RESCAN_S = 3
 MAX_FAILURES = 5
+CALL_TIMEOUT_S = 2
 
-# Codes evdev (repris ici pour que le module reste importable sans evdev)
+# Codes evdev (linux/input-event-codes.h), ici pour que le module reste importable sans evdev
 EV_KEY, EV_ABS = 0x01, 0x03
 ABS_X, ABS_Y, ABS_RX, ABS_HAT0X, ABS_HAT0Y = 0x00, 0x01, 0x03, 0x10, 0x11
 BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST = 0x130, 0x131, 0x133, 0x134
 BTN_TL, BTN_TR, BTN_TL2, BTN_TR2 = 0x136, 0x137, 0x138, 0x139
-BTN_SELECT, BTN_START = 0x13A, 0x13B
+BTN_START = 0x13B
 BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT = 0x220, 0x221, 0x222, 0x223
 
 BUTTON_ACTIONS = {
@@ -105,6 +104,7 @@ class GamepadController:
         self._failures = 0
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
+        self._stopping = False
 
     @property
     def available(self) -> bool:
@@ -129,13 +129,11 @@ class GamepadController:
         self._tasks.append(asyncio.create_task(self._buttons()))
 
     async def stop(self) -> None:
+        self._stopping = True  # pour la file des boutons, voir _buttons
         for task in self._tasks:
             task.cancel()
-        for task in self._tasks:
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+        if self._tasks:
+            await asyncio.wait(self._tasks, timeout=STOP_TIMEOUT_S)
         if self.service.rc_active:
             try:
                 await self.service.rc_end()
@@ -150,8 +148,8 @@ class GamepadController:
             except OSError:
                 continue
             caps = dev.capabilities(absinfo=False)
-            keys = set(caps.get(ecodes.EV_KEY, []))
-            axes = set(caps.get(ecodes.EV_ABS, []))
+            keys = set(caps.get(EV_KEY, []))
+            axes = set(caps.get(EV_ABS, []))
             is_pad = BTN_SOUTH in keys and (ABS_X in axes or ABS_HAT0X in axes or BTN_DPAD_UP in keys)
             if is_pad and (not self.wanted_name or self.wanted_name in dev.name.lower()):
                 return dev
@@ -173,7 +171,7 @@ class GamepadController:
                 await asyncio.sleep(RESCAN_S)
                 continue
             announced = False
-            self.attach(dev.name, dict(dev.capabilities(absinfo=True).get(ecodes.EV_ABS, [])))
+            self.attach(dev.name, dict(dev.capabilities(absinfo=True).get(EV_ABS, [])))
             try:
                 async for event in dev.async_read_loop():
                     self.handle_event(event.type, event.code, event.value)
@@ -182,7 +180,7 @@ class GamepadController:
             finally:
                 try:
                     dev.close()
-                except Exception:  # noqa: BLE001
+                except OSError:  # déjà débranchée
                     pass
                 self.detach()
 
@@ -243,16 +241,21 @@ class GamepadController:
         dx = sum(d[0] for d in self._dpad.values())
         dy = sum(d[1] for d in self._dpad.values())
         forward_inputs = [-self._axes.get(ABS_Y, 0.0), -self._axes.get(ABS_HAT0Y, 0.0), float(-dy)]
-        turn_inputs = [self._axes.get(ABS_X, 0.0), self._axes.get(ABS_RX, 0.0), self._axes.get(ABS_HAT0X, 0.0), float(dx)]
+        turn_inputs = [
+            self._axes.get(ABS_X, 0.0),
+            self._axes.get(ABS_RX, 0.0),
+            self._axes.get(ABS_HAT0X, 0.0),
+            float(dx),
+        ]
         return to_motion(max(forward_inputs, key=abs), max(turn_inputs, key=abs), bool(self._boost), self.invert_turn)
 
     # ------------------------------------------------------------- envoi
     async def _call(self, coro) -> bool:
         try:
-            await asyncio.wait_for(coro, timeout=2)
+            await with_timeout(coro, CALL_TIMEOUT_S)
             self._failures = 0
             return True
-        except (RobotError, asyncio.TimeoutError) as err:
+        except (RobotError, TimeoutError) as err:
             self._failures += 1
             _LOGGER.info("Commande manette refusée : %s", err)
             if self._failures >= MAX_FAILURES and self.service.rc_active:
@@ -261,6 +264,8 @@ class GamepadController:
             return False
 
     async def _driver(self) -> None:
+        # Pas besoin du drapeau d'arrêt ici : chaque mouvement passe par with_timeout,
+        # qui isole l'appel à la bibliothèque dans sa propre tâche.
         while True:
             started = time.monotonic()
             if self.service.rc_active:
@@ -276,29 +281,38 @@ class GamepadController:
             await asyncio.sleep(max(0.02, TICK_S - (time.monotonic() - started)))
 
     async def _buttons(self) -> None:
-        while True:
+        handlers = {
+            "toggle": self._toggle,
+            "exit": self._exit,
+            "disconnect": self._exit,
+            "home": lambda: self.service.action("home"),
+            "locate": lambda: self.service.action("locate"),
+            "clean": self._clean,
+        }
+        # Un bouton appelle la bibliothèque directement : elle peut avaler l'annulation
+        # (voir RobotService.stop), d'où le drapeau.
+        while not self._stopping:
             action = await self._queue.get()
-            svc = self.service
             try:
-                if action == "toggle":
-                    if svc.rc_active:
-                        await svc.rc_end()
-                    else:
-                        await svc.rc_start()
-                elif action in ("exit", "disconnect"):
-                    if svc.rc_active:
-                        await svc.rc_end()
-                elif action == "home":
-                    await svc.action("home")
-                elif action == "locate":
-                    await svc.action("locate")
-                elif action == "clean":
-                    if svc.family() == "cleaning":
-                        await svc.action("pause")
-                    else:
-                        await svc.action("start")
+                await handlers[action]()
             except RobotError as err:
                 _LOGGER.info("Bouton « %s » sans effet : %s", action, err)
+
+    async def _toggle(self) -> None:
+        if self.service.rc_active:
+            await self.service.rc_end()
+        else:
+            await self.service.rc_start()
+
+    async def _exit(self) -> None:
+        if self.service.rc_active:
+            await self.service.rc_end()
+
+    async def _clean(self) -> None:
+        if self.service.family() == "cleaning":
+            await self.service.action("pause")
+        else:
+            await self.service.action("start")
 
 
 def create(service: RobotService) -> GamepadController:

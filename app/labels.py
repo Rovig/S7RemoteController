@@ -31,8 +31,15 @@ STATES = {
 
 # Familles d'états pour l'interface
 CLEANING_STATES = {
-    "cleaning", "spot_cleaning", "zoned_cleaning", "segment_cleaning", "mapping",
-    "going_to_target", "washing_the_mop", "going_to_wash_the_mop", "starting",
+    "cleaning",
+    "spot_cleaning",
+    "zoned_cleaning",
+    "segment_cleaning",
+    "mapping",
+    "going_to_target",
+    "washing_the_mop",
+    "going_to_wash_the_mop",
+    "starting",
 }
 RETURNING_STATES = {"returning_home", "docking"}
 REMOTE_STATES = {"remote_control_active", "manual_mode"}

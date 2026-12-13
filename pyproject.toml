@@ -1,0 +1,40 @@
+[project]
+name = "roborock-web"
+version = "1.0.0"
+description = "Interface web locale (Raspberry Pi) pour piloter un Roborock S7"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Les tests navigateur (lents, demandent Chromium) ne tournent qu'avec : pytest -m e2e
+addopts = "-m 'not e2e' --strict-markers -p no:cacheprovider"
+markers = ["e2e: test de bout en bout dans un vrai navigateur (Playwright)"]
+
+[tool.coverage.run]
+source = ["app", "login"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+skip_covered = true
+exclude_also = [
+    'if __name__ == "__main__":',
+]
+
+[tool.ruff]
+target-version = "py311"  # Raspberry Pi OS Bookworm
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I", "SIM", "ASYNC"]
+ignore = [
+    "E501",  # longueur des lignes : gérée par `ruff format`
+    "SIM105",  # try/except/pass commenté est plus explicite que contextlib.suppress ici
+]
+
+[tool.ruff.lint.per-file-ignores]
+"login.py" = ["ASYNC240", "ASYNC250"]  # script interactif lancé à la main : input() bloquant voulu
+"tests/**" = ["ASYNC109"]  # helpers.wait_for(timeout=…) est un outil de test
