@@ -83,15 +83,20 @@ def page_version(static: pathlib.Path) -> str:
 
 
 def load_session(data_dir: pathlib.Path) -> UserParams | None:
+    """Session enregistrée par login.py ; illisible = compte à relier de nouveau (la page le dit)."""
     path = data_dir / "session.json"
     if not path.exists():
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return UserParams(
-        username=data["username"],
-        user_data=UserData.from_dict(data["user_data"]),
-        base_url=data.get("base_url"),
-    )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return UserParams(
+            username=data["username"],
+            user_data=UserData.from_dict(data["user_data"]),
+            base_url=data.get("base_url"),
+        )
+    except Exception as err:  # noqa: BLE001 - jamais le contenu : c'est le jeton du compte
+        _LOGGER.warning("Session illisible (%s) : relancez login.py", type(err).__name__)
+        return None
 
 
 async def on_startup(app: web.Application) -> None:

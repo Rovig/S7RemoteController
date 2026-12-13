@@ -88,6 +88,14 @@ async def test_setup_needed(unconfigured):
         assert "login.py" in (await r.json())["error"]
 
 
+@pytest.mark.parametrize("content", ["", '{"username": "romain@example.com", "user', '{"username": "x"}', "[]"])
+def test_unreadable_session_asks_to_link_the_account_again(tmp_path, content, caplog):
+    """Un login.py interrompu ne doit pas faire redémarrer le service en boucle : la page dit quoi faire."""
+    (tmp_path / "session.json").write_text(content, encoding="utf-8")
+    assert server.load_session(tmp_path) is None
+    assert "Session illisible" in caplog.text
+
+
 def test_load_session(tmp_path):
     assert server.load_session(tmp_path) is None
     write_session(tmp_path, base_url="https://euiot.roborock.com")

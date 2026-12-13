@@ -1,6 +1,7 @@
 """Liaison du compte Roborock (login.py), sans réseau : l'API Roborock est simulée."""
 
 import json
+import pathlib
 import stat
 from types import SimpleNamespace
 
@@ -133,3 +134,21 @@ async def test_robot_list_unavailable_is_not_blocking(run, capsys):
     assert await run("romain@example.com", "123456", manager_error=ConnectionError("hors ligne")) == 0
     assert "Ce n'est pas bloquant" in capsys.readouterr().out
     assert (run.dir / "session.json").exists()
+
+
+async def test_interrupted_write_keeps_the_previous_session(run, monkeypatch):
+    """Carte SD pleine ou coupure pendant l'écriture : l'ancienne session reste utilisable."""
+    assert await run("romain@example.com", "123456") == 0
+    path = run.dir / "session.json"
+    before = path.read_text()
+    real_write = pathlib.Path.write_text
+
+    def half_write(self, text, *args, **kwargs):
+        real_write(self, text[:20], *args, **kwargs)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(pathlib.Path, "write_text", half_write)
+    with pytest.raises(OSError):
+        await run("autre@example.com", "123456")
+    assert path.read_text() == before
+    assert stat.S_IMODE((run.dir / "session.json.tmp").stat().st_mode) == 0o600

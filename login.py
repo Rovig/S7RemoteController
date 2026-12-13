@@ -24,10 +24,13 @@ DATA = pathlib.Path(os.environ.get("ROBOROCK_WEB_DATA", ROOT / "data"))
 
 
 def save_session(path: pathlib.Path, session: dict) -> None:
-    """Écrit la session lisible par ce seul utilisateur (0600 dès la création)."""
-    path.touch(mode=0o600, exist_ok=True)
-    path.chmod(0o600)
-    path.write_text(json.dumps(session, indent=2), encoding="utf-8")
+    """Écrit la session lisible par ce seul utilisateur (0600 dès la création), de façon atomique :
+    une écriture interrompue laisse l'ancienne session intacte."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.touch(mode=0o600, exist_ok=True)
+    tmp.chmod(0o600)
+    tmp.write_text(json.dumps(session, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 async def main(data_dir: pathlib.Path = DATA) -> int:
