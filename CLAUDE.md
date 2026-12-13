@@ -132,8 +132,11 @@ attend que le robot ait vraiment quitté la télécommande (voir piège 8).
 
 - `data/session.json` (jeton du compte) : créé en 0600, ignoré par git, **jamais** journalisé,
   affiché, ni renvoyé par l'API.
-- La page n'a pas d'authentification : elle est faite pour le réseau local. Ne rien ajouter qui
-  l'expose à Internet (pour l'extérieur : VPN, voir le README).
+- La page n'a pas d'authentification : elle est faite pour le réseau local **uniquement** (choix de
+  Romain : pas d'accès depuis l'extérieur). Ne rien ajouter qui l'expose à Internet.
+- **Le serveur ne répond qu'aux adresses de la maison** (`server.home_only`) : IP, nom court,
+  `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`. Sinon 403. Protège du « DNS rebinding »
+  (un site fait pointer son nom vers le Pi pour lire le plan et piloter le robot). Ne pas l'assouplir.
 - **Tout POST passe par `_json()`, qui exige `Content-Type: application/json` (415 sinon).** Sans ça,
   n'importe quel site ouvert sur un téléphone de la maison pourrait piloter le robot (un POST en
   `text/plain` part sans l'accord du navigateur). Ne jamais l'assouplir ni ajouter d'en-têtes CORS.

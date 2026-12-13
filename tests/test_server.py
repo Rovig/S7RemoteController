@@ -40,6 +40,33 @@ async def test_page_and_static_files(unconfigured):
         assert (await unconfigured.get(path)).status == 200, path
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "raspberrypi.local:8080",
+        "ROBOT.LOCAL.",
+        "192.168.1.20:8080",
+        "[fe80::1]:8080",
+        "raspberrypi",
+        "localhost:8081",
+        "pi.home",
+        "pi.lan",
+    ],
+)
+async def test_page_opens_with_a_home_address(unconfigured, host):
+    for path in ("/", "/api/state", "/static/app.js"):
+        assert (await unconfigured.get(path, headers={"Host": host})).status == 200, path
+
+
+@pytest.mark.parametrize("host", ["attaque.example.com", "raspberrypi.local.example.com:8080", "pi.ts.net"])
+async def test_page_refuses_addresses_of_other_websites(unconfigured, host):
+    """« DNS rebinding » : un site peut faire pointer son propre nom vers le Pi, puis lire le plan de
+    l'appartement et piloter le robot. Le Pi ne répond donc qu'aux adresses de la maison."""
+    for method, path in (("GET", "/"), ("GET", "/api/state"), ("GET", "/static/app.js"), ("POST", "/api/action")):
+        r = await unconfigured.request(method, path, json={}, headers={"Host": host})
+        assert r.status == 403 and "raspberrypi.local" in await r.text(), path
+
+
 # ------------------------------------------------------- sans compte
 
 

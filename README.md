@@ -221,8 +221,10 @@ de voix, et le robot refuse tout pack qui ne vient pas de Roborock (il faudrait 
 ## Sécurité
 
 - La page n'a pas de mot de passe : **toute personne connectée au Wi-Fi de la maison peut
-  piloter le robot.** Ne pas ouvrir ce port sur Internet dans la box. Pour y accéder de
-  l'extérieur, passer par un VPN (Tailscale, WireGuard…).
+  piloter le robot.** Ne pas ouvrir ce port sur Internet dans la box.
+- La page ne répond qu'aux adresses de la maison : `raspberrypi.local`, l'adresse IP du Pi, ou un
+  nom court (`raspberrypi`). Toute autre adresse affiche « Adresse inconnue ». Cela empêche un site
+  Internet ouvert sur un téléphone de lire le plan ou de piloter le robot.
 - `data/session.json` donne accès au compte Roborock. Ne pas le partager. Pour couper l'accès,
   supprimer ce fichier et redémarrer le service.
 

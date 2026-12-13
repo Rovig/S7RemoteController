@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -39,6 +40,30 @@ VERSION = web.AppKey("version", str)
 
 RC_MOVE_TIMEOUT_S = 2
 PAGE_FILES = ("index.html", "app.js", "style.css")
+HOME_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal")  # noms du réseau de la maison
+
+
+def is_home_address(host: str | None) -> bool:
+    """Adresse tapée dans le navigateur : une IP, un nom court ou un nom du réseau local.
+
+    Un nom public (attaque.example.com) peut pointer vers le Pi le temps d'une attaque
+    (« DNS rebinding ») : le navigateur laisserait alors ce site lire le plan et piloter le robot.
+    """
+    host = (host or "").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return "." not in host or host.endswith(HOME_SUFFIXES)
+
+
+@web.middleware
+async def home_only(request: web.Request, handler):
+    if not is_home_address(request.url.host):
+        raise web.HTTPForbidden(
+            text="Adresse inconnue : ouvrez la page avec http://raspberrypi.local ou l'adresse IP du Raspberry Pi."
+        )
+    return await handler(request)
 
 
 def normalize_base_path(path: str) -> str:
@@ -268,7 +293,7 @@ async def api_rc_move(request: web.Request) -> web.Response:
 
 
 def make_app(opts: argparse.Namespace) -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[home_only])
     app[OPTIONS] = opts
     app[VERSION] = page_version(STATIC)
     app.on_startup.append(on_startup)
