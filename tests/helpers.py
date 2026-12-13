@@ -20,7 +20,7 @@ async def wait_for(predicate: Callable[[], object], timeout: float = 5.0) -> boo
 
 
 def make_opts(tmp_path: pathlib.Path, **kw) -> argparse.Namespace:
-    base = dict(demo=False, data_dir=tmp_path, robot="", no_gamepad=True)
+    base = dict(demo=False, data_dir=tmp_path, robot="", no_gamepad=True, base_path="/")
     base.update(kw)
     return argparse.Namespace(**base)
 

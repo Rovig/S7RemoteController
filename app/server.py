@@ -41,6 +41,12 @@ RC_MOVE_TIMEOUT_S = 2
 PAGE_FILES = ("index.html", "app.js", "style.css")
 
 
+def normalize_base_path(path: str) -> str:
+    """« robot/ », « /robot » ou « /robot/ » -> « /robot » ; la racine -> « »."""
+    parts = [part for part in path.split("/") if part]
+    return "/" + "/".join(parts) if parts else ""
+
+
 def page_version(static: pathlib.Path) -> str:
     """Empreinte de la page : elle change à chaque mise à jour, et avec elle l'adresse de app.js et
     style.css. Un téléphone ne peut donc pas garder en cache un ancien app.js avec un serveur neuf."""
@@ -263,17 +269,27 @@ def make_app(opts: argparse.Namespace) -> web.Application:
     app[VERSION] = page_version(STATIC)
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
-    app.router.add_get("/", index)
-    app.router.add_get("/api/state", api_state)
-    app.router.add_get("/api/map.png", api_map)
-    app.router.add_post("/api/action", api_action)
-    app.router.add_post("/api/option", api_option)
-    app.router.add_post("/api/setting", api_setting)
-    app.router.add_get("/api/voices", api_voices)
-    app.router.add_post("/api/voice", api_voice)
-    app.router.add_post("/api/volume", api_volume)
-    app.router.add_post("/api/rc/move", api_rc_move)
-    app.router.add_static("/static/", STATIC, append_version=False)
+    base = normalize_base_path(opts.base_path)  # la page n'utilise que des adresses relatives
+    if base:
+
+        async def add_slash(request: web.Request) -> web.Response:
+            raise web.HTTPMovedPermanently(base + "/")
+
+        app.router.add_get(base, add_slash)
+    app.router.add_get(base + "/", index)
+    for method, path, handler in (
+        ("GET", "/api/state", api_state),
+        ("GET", "/api/map.png", api_map),
+        ("POST", "/api/action", api_action),
+        ("POST", "/api/option", api_option),
+        ("POST", "/api/setting", api_setting),
+        ("GET", "/api/voices", api_voices),
+        ("POST", "/api/voice", api_voice),
+        ("POST", "/api/volume", api_volume),
+        ("POST", "/api/rc/move", api_rc_move),
+    ):
+        app.router.add_route(method, base + path, handler)
+    app.router.add_static(base + "/static/", STATIC, append_version=False)
     return app
 
 
@@ -286,6 +302,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--robot", default=os.environ.get("ROBOROCK_ROBOT_NAME", ""), help="Nom du robot si le compte en a plusieurs"
+    )
+    parser.add_argument(
+        "--base-path",
+        default=os.environ.get("ROBOROCK_WEB_PATH", "/"),
+        help="Chemin de la page, par exemple /robot (par défaut : la racine)",
     )
     parser.add_argument("--demo", action="store_true", help="Faux robot pour essayer l'interface")
     parser.add_argument("--no-gamepad", action="store_true", help="Ne pas chercher de manette")

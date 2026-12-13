@@ -55,3 +55,10 @@ def test_page_actions_exist_on_the_server():
     sent = set(re.findall(r'act\("(\w+)"', js))
     known = set(RobotService.SIMPLE) | RobotService.LEAVE_REMOTE | {"rc_start", "rc_end"}
     assert sent and sent <= known
+
+
+def test_page_uses_only_relative_addresses():
+    """La page doit marcher à la racine comme sous un chemin (/robot/) : aucune adresse absolue."""
+    for name in ("app.js", "index.html", "manifest.webmanifest"):
+        text = (STATIC / name).read_text(encoding="utf-8")
+        assert not re.search(r"""["'`(]/(api|static)/""", text), name

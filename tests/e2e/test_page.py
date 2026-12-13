@@ -2,10 +2,11 @@
 
 import pytest
 from e2e_helpers import patch_state, poll_now, room_point, tap_room
-from helpers import wait_for
+from helpers import make_opts, spy, wait_for
 from roborock.data.v1 import RoborockStateCode as S
 from roborock.data.v1.v1_code_mappings import RoborockErrorCode
 
+from app import server
 from app.demo import ROOMS
 
 pytestmark = pytest.mark.e2e
@@ -608,3 +609,21 @@ async def test_open_page_reloads_itself_after_an_update(live, open_page):
         await poll_now(page)
     await expect(page.locator("#state-label")).to_have_text("En charge")
     assert patched
+
+
+async def test_page_under_a_path(aiohttp_server, fast, tmp_path, open_page):
+    """Servie sous /robot/ : plan, état, réglages et commandes passent par des adresses relatives."""
+    app = server.make_app(make_opts(tmp_path, demo=True, base_path="/robot"))
+    srv = await aiohttp_server(app)
+    service = app[server.SERVICE]
+    app[server.DEMO_WORLD].stop()
+    assert await wait_for(lambda: service.snapshot()["ready"] and service.map_png, 10)
+    sent_here = spy(service)
+    page = await open_page(str(srv.make_url("/robot")))  # sans barre finale : redirigée
+    await expect(page.locator("#state-label")).to_have_text("En charge")
+    await expect(page.locator("#overlay text.room-label")).to_have_count(len(ROOMS))  # plan chargé
+    await expect(page.locator("#voice-select option")).to_have_count(3)
+    await page.get_by_role("button", name="Faire sonner").click()
+    await expect(page.locator("#toast")).to_have_text("Le robot sonne")
+    assert [c for c, _ in sent_here][-1] == "find_me"
+    assert page.url.endswith("/robot/")

@@ -75,7 +75,7 @@ function toast(text, tone = "") {
 async function poll() {
   clearTimeout(S.timer);
   try {
-    const res = await fetch("/api/state", { cache: "no-store" });
+    const res = await fetch("api/state", { cache: "no-store" });
     if (!res.ok && res.status !== 503) throw new Error(res.statusText);
     const data = await res.json();
     S.offline = false;
@@ -122,7 +122,7 @@ async function act(action, extra = {}) {
   S.busy = true;
   renderControls();
   try {
-    await post("/api/action", { action, ...extra });
+    await post("api/action", { action, ...extra });
     toast(extra.toast || DONE[extra.done || action]);
     if (extra.rooms?.length) {
       S.selected.clear();
@@ -275,7 +275,7 @@ function loadMap(meta) {
     renderMap();
     renderRooms();
   };
-  img.src = `/api/map.png?v=${meta.version}`;
+  img.src = `api/map.png?v=${meta.version}`;
 }
 
 /* Chaque pièce a une couleur unique : on retrouve la pièce d'un pixel par sa couleur. */
@@ -766,7 +766,7 @@ document.querySelectorAll(".seg[data-kind]").forEach((seg) => {
     pendingOption[kind] = code;
     renderSettings();
     try {
-      await post("/api/option", { kind, code });
+      await post("api/option", { kind, code });
       toast(`${btn.textContent} : c'est réglé`);
     } catch (err) {
       toast(err.message, "error");
@@ -796,7 +796,7 @@ async function setSpotSize(size) {
   pendingSpot = size;
   renderSpotSize();
   try {
-    await post("/api/setting", { spot_size: size });
+    await post("api/setting", { spot_size: size });
     toast(`« Aspirer ici » : ${num(size, 1)} m de côté`);
   } catch (err) {
     toast(err.message, "error");
@@ -822,7 +822,7 @@ async function loadVoices() {
   sound.error = "";
   renderSound();
   try {
-    const res = await fetch("/api/voices", { cache: "no-store" });
+    const res = await fetch("api/voices", { cache: "no-store" });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error);
     sound.voices = data.voices;
@@ -876,7 +876,7 @@ $("#voice-select").addEventListener("change", renderSound);
 $("#voice-apply").addEventListener("click", async () => {
   if (sound.error) { loadVoices(); return; }
   try {
-    await post("/api/voice", { id: Number($("#voice-select").value) });
+    await post("api/voice", { id: Number($("#voice-select").value) });
     toast("Installation de la voix lancée");
   } catch (err) {
     toast(err.message, "error");
@@ -892,7 +892,7 @@ $("#volume").addEventListener("input", () => {
 $("#volume").addEventListener("change", async () => {
   const value = Number($("#volume").value);
   try {
-    await post("/api/volume", { volume: value });
+    await post("api/volume", { volume: value });
     toast(`Volume réglé à ${value} %`);
   } catch (err) {
     toast(err.message, "error");
@@ -999,7 +999,7 @@ async function driveLoop() {
     if (!moving && !drive.moving) return;
     const started = performance.now();
     try {
-      await post("/api/rc/move", { forward, turn, fast: drive.fast || drive.shift });
+      await post("api/rc/move", { forward, turn, fast: drive.fast || drive.shift });
     } catch (err) {
       toast(err.message, "error");
       closeDrive();

@@ -313,10 +313,12 @@ def test_main_defaults_from_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("ROBOROCK_WEB_PORT", "8123")
     monkeypatch.setenv("ROBOROCK_WEB_DATA", str(tmp_path))
     monkeypatch.setenv("ROBOROCK_ROBOT_NAME", "Roborock S7")
+    monkeypatch.setenv("ROBOROCK_WEB_PATH", "/robot")
     monkeypatch.setattr(sys, "argv", ["server"])
     server.main()
     opts = seen["app"][server.OPTIONS]
     assert seen["port"] == 8123 and opts.robot == "Roborock S7" and opts.data_dir == tmp_path
+    assert opts.base_path == "/robot"
     assert not opts.demo and seen["level"] == logging.INFO
 
 
@@ -337,8 +339,27 @@ async def test_regression_phone_keeps_an_old_page_after_an_update(aiohttp_client
         return html, state["version"]
 
     html, version = await page(server.make_app(make_opts(tmp_path)))
-    assert f'/static/app.js?v={version}"' in html and f'/static/style.css?v={version}"' in html
+    assert f'"static/app.js?v={version}"' in html and f'"static/style.css?v={version}"' in html
     assert f'<meta name="app-version" content="{version}">' in html
     (static / "app.js").write_text("// nouvelle version", encoding="utf-8")
     html2, version2 = await page(server.make_app(make_opts(tmp_path)))
     assert version2 != version and f"app.js?v={version2}" in html2
+
+
+@pytest.mark.parametrize("given", ["/robot", "robot/", "/robot/"])
+async def test_page_under_a_path(aiohttp_client, tmp_path, given):
+    """La page peut vivre sous un chemin (http://pi:8080/robot/) : la racine ne sert alors plus rien."""
+    client = await aiohttp_client(server.make_app(make_opts(tmp_path, base_path=given)))
+    r = await client.get("/robot/")
+    assert r.status == 200 and "Robot aspirateur" in await r.text()
+    r = await client.get("/robot", allow_redirects=False)
+    assert r.status == 301 and r.headers["Location"] == "/robot/"
+    assert (await client.get("/robot/static/app.js")).status == 200
+    assert (await (await client.get("/robot/api/state")).json())["setup_needed"] is True
+    assert (await client.get("/")).status == 404
+    assert (await client.get("/api/state")).status == 404
+
+
+@pytest.mark.parametrize("given, prefix", [("/", ""), ("", ""), ("//", ""), ("/a/b/", "/a/b")])
+def test_base_path_is_normalized(given, prefix):
+    assert server.normalize_base_path(given) == prefix

@@ -70,6 +70,21 @@ La page s'ouvre alors comme une application, avec sa propre icône.
 Si `raspberrypi.local` ne répond pas sur un téléphone Android, utiliser l'adresse IP du Pi.
 Le mieux est de lui réserver une adresse fixe dans la box (bail DHCP statique).
 
+### Mettre la page sous un chemin
+
+Par défaut, la page est à la racine (`http://raspberrypi.local:8080/`). Pour la mettre sous
+un chemin, par exemple `http://raspberrypi.local:8080/robot/` :
+
+```bash
+sudo mkdir -p /etc/systemd/system/roborock-web.service.d
+printf '[Service]\nEnvironment=ROBOROCK_WEB_PATH=/robot\n' | sudo tee /etc/systemd/system/roborock-web.service.d/chemin.conf
+sudo systemctl daemon-reload && sudo systemctl restart roborock-web
+```
+
+La racine ne sert alors plus rien. Une page ajoutée à l'écran d'accueil avec l'ancienne adresse
+est à supprimer puis à ajouter de nouveau. Pour revenir à la racine : supprimer `chemin.conf`,
+puis relancer les deux dernières commandes.
+
 ## Essayer sans le robot
 
 Un mode démo simule un S7 dans un appartement fictif, avec les mêmes écrans :

@@ -212,6 +212,9 @@ async def test_locate_from_the_page(demo):
    l'empreinte de la page (`server.page_version`) dans l'adresse de `app.js` et `style.css`, et
    `/api/state` renvoie `version` : une page ouverte avec une autre version se recharge seule.
    Ne jamais référencer un fichier de `static/` modifiable sans `?v=__VERSION__`.
+10. **Page sous un chemin** (`ROBOROCK_WEB_PATH=/robot`, demandé par Romain) : la page n'utilise que
+   des adresses **relatives** (`api/state`, `static/app.js`, jamais `/api/…`), sinon elle casse sous
+   `/robot/`. Vérifié par `test_page_uses_only_relative_addresses` et l'e2e `test_page_under_a_path`.
 
 **Pas encore vérifié sur le vrai S7** (ne pas « corriger » sans retour de Romain sur le vrai robot) :
 le sens de rotation (sinon `ROBOROCK_PAD_INVERT_TURN=1`), le fait que numéro de pièce sur la carte =
