@@ -160,6 +160,10 @@ async def api_map(request: web.Request) -> web.Response:
 
 
 async def _json(request: web.Request) -> dict[str, Any]:
+    # Un autre site ouvert sur un téléphone de la maison peut envoyer un POST au Pi sans l'accord
+    # du navigateur, mais seulement en texte ou en formulaire : exiger du JSON l'en empêche.
+    if request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType(text="JSON attendu")
     try:
         data = await request.json()
     except Exception as err:  # noqa: BLE001

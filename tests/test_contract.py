@@ -62,3 +62,10 @@ def test_page_uses_only_relative_addresses():
     for name in ("app.js", "index.html", "manifest.webmanifest"):
         text = (STATIC / name).read_text(encoding="utf-8")
         assert not re.search(r"""["'`(]/(api|static)/""", text), name
+
+
+def test_page_sends_commands_as_json():
+    """Le serveur refuse tout POST qui n'est pas du JSON (protection contre les autres sites)."""
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert js.count('method: "POST"') == 1  # un seul endroit envoie : post()
+    assert '"Content-Type": "application/json"' in js

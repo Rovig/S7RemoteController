@@ -157,8 +157,32 @@ async def test_action_errors(demo, body, status):
 
 
 async def test_invalid_json(demo):
-    assert (await demo.client.post("/api/action", data="pas du json")).status == 400
+    r = await demo.client.post("/api/action", data="pas du json", headers={"Content-Type": "application/json"})
+    assert r.status == 400
     assert (await demo.client.post("/api/action", json=[1, 2])).status == 400
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/api/action", '{"action": "locate"}'),
+        ("/api/rc/move", '{"forward": 1}'),
+        ("/api/option", '{"kind": "fan", "code": 104}'),
+        ("/api/setting", '{"spot_size": 3}'),
+        ("/api/voice", '{"id": 5}'),
+        ("/api/volume", '{"volume": 100}'),
+    ],
+)
+@pytest.mark.parametrize("content_type", ["text/plain", "application/x-www-form-urlencoded", None])
+async def test_commands_from_another_website_are_refused(demo, path, body, content_type):
+    """Un site visité depuis la maison peut envoyer un POST au Pi sans demander la permission au
+    navigateur, mais seulement en text/plain ou formulaire. Exiger du JSON l'en empêche."""
+    await demo.service.rc_start()
+    sent = len(demo.sent)
+    headers = {"Content-Type": content_type} if content_type else {}
+    r = await demo.client.post(path, data=body.encode(), headers=headers)
+    assert r.status == 415
+    assert len(demo.sent) == sent and demo.service.settings.spot_size_m != 3
 
 
 async def test_clean_here_and_zone(demo):

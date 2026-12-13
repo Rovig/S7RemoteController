@@ -134,6 +134,10 @@ attend que le robot ait vraiment quitté la télécommande (voir piège 8).
   affiché, ni renvoyé par l'API.
 - La page n'a pas d'authentification : elle est faite pour le réseau local. Ne rien ajouter qui
   l'expose à Internet (pour l'extérieur : VPN, voir le README).
+- **Tout POST passe par `_json()`, qui exige `Content-Type: application/json` (415 sinon).** Sans ça,
+  n'importe quel site ouvert sur un téléphone de la maison pourrait piloter le robot (un POST en
+  `text/plain` part sans l'accord du navigateur). Ne jamais l'assouplir ni ajouter d'en-têtes CORS.
+  Une nouvelle route POST appelle `_json()` et s'ajoute à `test_commands_from_another_website_are_refused`.
 
 ### Compatibilité
 
