@@ -1,0 +1,228 @@
+"""Serveur web local pour piloter un Roborock S7.
+
+Lancement :  python -m app.server [--port 8080] [--demo]
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import pathlib
+from typing import Any
+
+from aiohttp import web
+
+from .robot import RobotError, RobotService
+
+_LOGGER = logging.getLogger("roborock_web")
+STATIC = pathlib.Path(__file__).parent / "static"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+SERVICE = web.AppKey("service", object)
+STACK = web.AppKey("stack", contextlib.ExitStack)
+OPTIONS = web.AppKey("options", argparse.Namespace)
+GAMEPAD = web.AppKey("gamepad", object)
+
+
+def load_session(data_dir: pathlib.Path):
+    from roborock.data import UserData
+    from roborock.devices.device_manager import UserParams
+
+    path = data_dir / "session.json"
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return UserParams(
+        username=data["username"],
+        user_data=UserData.from_dict(data["user_data"]),
+        base_url=data.get("base_url"),
+    )
+
+
+async def on_startup(app: web.Application) -> None:
+    opts = app[OPTIONS]
+    stack = contextlib.ExitStack()
+    app[STACK] = stack
+    service: RobotService | None = None
+    if opts.demo:
+        from roborock.devices.cache import InMemoryCache
+        from roborock.devices.device_manager import UserParams
+
+        from .demo import DEMO_USER_DATA, demo_cloud
+
+        world = stack.enter_context(demo_cloud())
+        world.start()
+        service = RobotService(
+            UserParams(username="demo@example.com", user_data=DEMO_USER_DATA),
+            cache=InMemoryCache(),
+            demo=True,
+        )
+    else:
+        params = load_session(opts.data_dir)
+        if params is not None:
+            from roborock.devices.file_cache import FileCache
+
+            cache = FileCache(opts.data_dir / "cache.pkl")
+            service = RobotService(params, cache=cache, robot_name=opts.robot or None)
+    app[SERVICE] = service
+    app[GAMEPAD] = None
+    if service:
+        await service.start()
+        if not opts.no_gamepad:
+            from . import gamepad
+
+            pad = gamepad.create(service)
+            await pad.start()
+            app[GAMEPAD] = pad
+
+
+async def on_cleanup(app: web.Application) -> None:
+    if app[GAMEPAD]:
+        await app[GAMEPAD].stop()
+    service = app[SERVICE]
+    if service:
+        await service.stop()
+    app[STACK].close()
+
+
+def _service(request: web.Request) -> RobotService:
+    service = request.app[SERVICE]
+    if service is None:
+        raise web.HTTPServiceUnavailable(
+            text=json.dumps({"error": "Compte Roborock pas encore relié. Lance login.py sur le Pi."}),
+            content_type="application/json",
+        )
+    return service
+
+
+async def index(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+async def api_state(request: web.Request) -> web.Response:
+    service = request.app[SERVICE]
+    if service is None:
+        return web.json_response(
+            {
+                "ready": False,
+                "setup_needed": True,
+                "message": "Le compte Roborock n'est pas encore relié. Sur le Pi, lance : ./venv/bin/python login.py",
+            }
+        )
+    data = service.snapshot()
+    pad = request.app[GAMEPAD]
+    data["gamepad"] = pad.snapshot() if pad else None
+    return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+
+async def api_map(request: web.Request) -> web.Response:
+    service = _service(request)
+    png = service.map_png
+    if png is None:
+        raise web.HTTPNotFound(text="Carte pas encore disponible")
+    return web.Response(
+        body=png,
+        content_type="image/png",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},  # l'URL change à chaque version
+    )
+
+
+async def _json(request: web.Request) -> dict[str, Any]:
+    try:
+        data = await request.json()
+    except Exception as err:  # noqa: BLE001
+        raise web.HTTPBadRequest(text="JSON invalide") from err
+    if not isinstance(data, dict):
+        raise web.HTTPBadRequest(text="JSON invalide")
+    return data
+
+
+async def api_action(request: web.Request) -> web.Response:
+    service = _service(request)
+    data = await _json(request)
+    try:
+        await service.action(
+            str(data.get("action", "")),
+            rooms=data.get("rooms") or [],
+            repeat=int(data.get("repeat") or 1),
+        )
+    except RobotError as err:
+        return web.json_response({"error": str(err)}, status=409)
+    _LOGGER.info("Action %s depuis %s", data.get("action"), request.remote)
+    return web.json_response({"ok": True})
+
+
+async def api_option(request: web.Request) -> web.Response:
+    service = _service(request)
+    data = await _json(request)
+    try:
+        await service.set_option(str(data.get("kind", "")), int(data.get("code")))
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Valeur invalide"}, status=400)
+    except RobotError as err:
+        return web.json_response({"error": str(err)}, status=409)
+    return web.json_response({"ok": True})
+
+
+async def api_rc_move(request: web.Request) -> web.Response:
+    """Un pas de télécommande depuis la page : {forward, turn} entre -1 et 1, fast."""
+    from . import gamepad
+
+    service = _service(request)
+    data = await _json(request)
+    try:
+        forward = float(data.get("forward", 0))
+        turn = float(data.get("turn", 0))
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Valeur invalide"}, status=400)
+    velocity, omega = gamepad.to_motion(forward, turn, bool(data.get("fast")), gamepad.invert_turn_setting())
+    duration = gamepad.MOVE_MS if (velocity or omega) else gamepad.STOP_MS
+    try:
+        await asyncio.wait_for(service.rc_move(velocity, omega, duration, strict=True), timeout=2)
+    except RobotError as err:
+        return web.json_response({"error": str(err)}, status=409)
+    except asyncio.TimeoutError:
+        return web.json_response({"error": "Le robot répond trop lentement."}, status=504)
+    return web.json_response({"ok": True})
+
+
+def make_app(opts: argparse.Namespace) -> web.Application:
+    app = web.Application()
+    app[OPTIONS] = opts
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    app.router.add_get("/", index)
+    app.router.add_get("/api/state", api_state)
+    app.router.add_get("/api/map.png", api_map)
+    app.router.add_post("/api/action", api_action)
+    app.router.add_post("/api/option", api_option)
+    app.router.add_post("/api/rc/move", api_rc_move)
+    app.router.add_static("/static/", STATIC, append_version=False)
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Interface web locale pour Roborock S7")
+    parser.add_argument("--host", default=os.environ.get("ROBOROCK_WEB_HOST", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ROBOROCK_WEB_PORT", "8080")))
+    parser.add_argument("--data-dir", type=pathlib.Path, default=pathlib.Path(os.environ.get("ROBOROCK_WEB_DATA", ROOT / "data")))
+    parser.add_argument("--robot", default=os.environ.get("ROBOROCK_ROBOT_NAME", ""), help="Nom du robot si le compte en a plusieurs")
+    parser.add_argument("--demo", action="store_true", help="Faux robot pour essayer l'interface")
+    parser.add_argument("--no-gamepad", action="store_true", help="Ne pas chercher de manette")
+    parser.add_argument("--debug", action="store_true")
+    opts = parser.parse_args()
+    opts.data_dir.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.DEBUG if opts.debug else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
+    web.run_app(make_app(opts), host=opts.host, port=opts.port, print=lambda *_: None)
+
+
+if __name__ == "__main__":
+    main()

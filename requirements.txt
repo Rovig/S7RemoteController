@@ -1,0 +1,6 @@
+# Bibliothèque qui parle aux robots Roborock (version testée)
+python-roborock==7.40.1
+# Requis uniquement à l'import par le simulateur utilisé en mode démo
+aioresponses>=0.7.6
+# Lecture de la manette (Linux uniquement)
+evdev>=1.7 ; sys_platform == "linux"

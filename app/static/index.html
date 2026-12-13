@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#EEF0EC">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Robot">
+  <title>Robot aspirateur</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon-180.png">
+  <link rel="preload" href="/static/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="who">
+        <p class="robot-name" id="robot-name">Robot aspirateur</p>
+        <h1 class="state" id="state"><span class="dot" id="state-dot" aria-hidden="true"></span><span id="state-label">Connexion…</span></h1>
+      </div>
+      <div class="battery" id="battery" hidden>
+        <svg viewBox="0 0 34 18" aria-hidden="true">
+          <rect x="1" y="1" width="28" height="16" rx="4" class="battery-shell"/>
+          <rect x="30.5" y="6" width="2.5" height="6" rx="1" class="battery-tip"/>
+          <rect x="3.5" y="3.5" width="23" height="11" rx="2" class="battery-fill" id="battery-fill"/>
+          <path d="M16.5 3.8 11.6 10h3.6l-1.7 4.2 4.9-6.2h-3.6z" class="battery-bolt" id="battery-bolt"/>
+        </svg>
+        <span id="battery-text">–</span>
+      </div>
+      <p class="live" id="live"></p>
+    </header>
+
+    <div class="notices" id="notices"></div>
+
+    <main class="layout">
+      <section class="plan" aria-labelledby="plan-title">
+        <h2 class="visually-hidden" id="plan-title">Plan de l'appartement</h2>
+        <div class="stage" id="stage">
+          <div class="frame" id="frame" hidden>
+            <canvas id="map" aria-hidden="true"></canvas>
+            <svg id="overlay" aria-hidden="true"></svg>
+          </div>
+          <p class="stage-empty" id="stage-empty">Le plan arrive dès que le robot répond.</p>
+        </div>
+        <div class="plan-bar">
+          <p class="hint" id="hint">Touchez les pièces à nettoyer.</p>
+          <button class="icon-btn" id="rotate" type="button" title="Tourner le plan" aria-label="Tourner le plan d'un quart de tour">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+          </button>
+        </div>
+        <div class="rooms" id="rooms" role="group" aria-label="Pièces à nettoyer"></div>
+      </section>
+
+      <aside class="controls" aria-label="Commandes">
+        <button class="primary" id="primary" type="button" disabled>Tout nettoyer</button>
+        <div class="secondary" id="secondary"></div>
+
+        <section class="drive" id="drive" aria-labelledby="drive-title" hidden>
+          <div class="drive-head">
+            <h2 id="drive-title">Télécommande</h2>
+            <p class="drive-hint">Glissez le rond pour conduire, relâchez pour arrêter.<span class="keys-hint"> Au clavier : flèches ou ZQSD, Maj pour aller vite, Échap pour arrêter.</span></p>
+          </div>
+          <div class="stick" id="stick" role="application" aria-label="Joystick : glissez pour conduire le robot">
+            <svg class="stick-marks" viewBox="0 0 100 100" aria-hidden="true">
+              <path d="M50 9 45 15h10zM50 91l-5-6h10zM9 50l6-5v10zM91 50l-6-5v10z"/>
+            </svg>
+            <div class="stick-thumb" id="stick-thumb"></div>
+          </div>
+          <div class="drive-actions">
+            <button type="button" class="drive-fast" id="drive-fast" aria-pressed="false">Rapide</button>
+            <button type="button" class="drive-stop" id="drive-stop">Arrêter le pilotage</button>
+          </div>
+        </section>
+
+        <section class="panel" id="pad-panel" aria-labelledby="pad-title" hidden>
+          <h2 id="pad-title">Manette</h2>
+          <p class="pad-status" id="pad-status"></p>
+          <dl class="pad-keys" id="pad-keys" hidden>
+            <div><dt>Joystick gauche ou croix</dt><dd>Avancer, reculer, tourner</dd></div>
+            <div><dt>Bouton du bas (A, ✕)</dt><dd>Commencer ou arrêter le pilotage</dd></div>
+            <div><dt>Bouton de droite (B, ○)</dt><dd>Arrêter le pilotage</dd></div>
+            <div><dt>Gâchette haute (RB, R1)</dt><dd>Maintenir pour aller plus vite</dd></div>
+            <div><dt>Bouton du haut (Y, △)</dt><dd>Retour à la base</dd></div>
+            <div><dt>Bouton de gauche (X, □)</dt><dd>Faire sonner le robot</dd></div>
+            <div><dt>Start ou Options</dt><dd>Lancer ou mettre en pause le nettoyage</dd></div>
+          </dl>
+        </section>
+
+        <section class="panel" aria-labelledby="settings-title">
+          <h2 id="settings-title">Réglages</h2>
+          <div class="setting" id="set-fan">
+            <h3>Puissance d'aspiration</h3>
+            <div class="seg" data-kind="fan"></div>
+          </div>
+          <div class="setting" id="set-water">
+            <h3>Débit d'eau de la serpillière</h3>
+            <div class="seg" data-kind="water"></div>
+            <p class="note" id="water-note" hidden>Le support de serpillière n'est pas installé.</p>
+          </div>
+          <div class="setting" id="set-mop_route">
+            <h3>Passage de la serpillière</h3>
+            <div class="seg" data-kind="mop_route"></div>
+          </div>
+          <div class="setting">
+            <h3>Passages par pièce</h3>
+            <div class="seg" id="repeat">
+              <button type="button" data-repeat="1" aria-pressed="true">1 fois</button>
+              <button type="button" data-repeat="2" aria-pressed="false">2 fois</button>
+            </div>
+            <p class="note">S'applique quand vous choisissez des pièces.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="care-title">
+          <h2 id="care-title">Entretien</h2>
+          <ul class="care" id="care"></ul>
+        </section>
+      </aside>
+    </main>
+
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
