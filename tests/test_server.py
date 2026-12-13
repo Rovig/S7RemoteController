@@ -286,6 +286,14 @@ async def test_rc_move(demo):
     assert (await demo.client.post("/api/rc/move", json={"forward": "vite"})).status == 400
 
 
+@pytest.mark.parametrize("body", ['{"forward": "nan"}', '{"forward": NaN}', '{"turn": "-inf"}', '{"forward": 1e999}'])
+async def test_rc_move_refuses_values_that_are_not_numbers(demo, body):
+    """`NaN` passait les bornes et devenait « tout droit, pleine vitesse »."""
+    await demo.service.rc_start()
+    r = await demo.client.post("/api/rc/move", data=body, headers={"Content-Type": "application/json"})
+    assert r.status == 400 and demo.world.rc_log == []
+
+
 async def test_rc_move_respects_invert_setting(demo, monkeypatch):
     await demo.service.rc_start()
     await demo.client.post("/api/rc/move", json={"forward": 0, "turn": 1})

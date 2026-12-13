@@ -11,6 +11,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import pathlib
 from typing import Any
@@ -279,6 +280,8 @@ async def api_rc_move(request: web.Request) -> web.Response:
     try:
         forward = float(data.get("forward", 0))
         turn = float(data.get("turn", 0))
+        if not (math.isfinite(forward) and math.isfinite(turn)):  # NaN passerait les bornes : pleine vitesse
+            raise ValueError("valeur non finie")
     except (TypeError, ValueError):
         return web.json_response({"error": "Valeur invalide"}, status=400)
     velocity, omega = gamepad.to_motion(forward, turn, bool(data.get("fast")), gamepad.invert_turn_setting())

@@ -141,6 +141,8 @@ attend que le robot ait vraiment quitté la télécommande (voir piège 8).
   n'importe quel site ouvert sur un téléphone de la maison pourrait piloter le robot (un POST en
   `text/plain` part sans l'accord du navigateur). Ne jamais l'assouplir ni ajouter d'en-têtes CORS.
   Une nouvelle route POST appelle `_json()` et s'ajoute à `test_commands_from_another_website_are_refused`.
+- Nombres venant du navigateur : refuser `NaN` et l'infini (`math.isfinite`) avant de borner,
+  car `min`/`max` traitent mal `NaN` (dans `to_motion`, il devenait « pleine vitesse »).
 
 ### Compatibilité
 
