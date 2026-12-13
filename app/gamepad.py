@@ -261,7 +261,10 @@ class GamepadController:
             _LOGGER.info("Commande manette refusée : %s", err)
             if self._failures >= MAX_FAILURES and self.service.rc_active:
                 _LOGGER.warning("Trop d'échecs : sortie du mode télécommande")
-                self.service.rc_active = False
+                try:  # rc_end coupe rc_active d'abord, puis prévient le robot s'il répond encore
+                    await with_timeout(self.service.rc_end(), CALL_TIMEOUT_S)
+                except (RobotError, TimeoutError):
+                    pass
             return False
 
     async def _driver(self) -> None:

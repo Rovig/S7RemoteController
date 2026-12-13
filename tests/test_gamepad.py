@@ -208,11 +208,31 @@ async def test_repeated_failures_end_driving(fast_pad, monkeypatch):
             calls.append(args)
             raise RobotError("refusé")
 
+        async def rc_end(self):
+            self.rc_active = False
+            raise RobotError("refusé aussi")
+
     pad = pad_for(Service())
     pad.handle_event(gp.EV_ABS, gp.ABS_Y, -32768)
     await pad.start(reader=False)
     assert await wait_for(lambda: not pad.service.rc_active)
     assert len(calls) == gp.MAX_FAILURES
+    await pad.stop()
+
+
+async def test_repeated_failures_tell_the_robot_to_leave_remote_control(demo, fast_pad, monkeypatch):
+    """Sans cet ordre, le robot restait en télécommande, sans la sortie automatique après 2 min."""
+    await demo.service.rc_start()
+
+    async def refused(*args, **kwargs):
+        raise RobotError("refusé")
+
+    monkeypatch.setattr(demo.service, "rc_move", refused)
+    pad = pad_for(demo.service)
+    pad.handle_event(gp.EV_ABS, gp.ABS_Y, -32768)
+    await pad.start(reader=False)
+    assert await wait_for(lambda: not demo.service.rc_active)
+    assert ("app_rc_end", None) in demo.sent
     await pad.stop()
 
 
