@@ -27,6 +27,7 @@ Sous Python 3.11 (obligatoire dès qu'on touche à du code async) :
 ```
 Téléphone / ordinateur ── HTTP, Wi-Fi maison ──▶ app/server.py (aiohttp)
                                                   /api/state  /api/map.png  /api/action  /api/option  /api/rc/move
+                                                  /api/setting  /api/voices  /api/voice  /api/volume
 Manette USB/Bluetooth ──▶ app/gamepad.py (evdev) ──┤
                                                   ▼
                                    app/robot.py : RobotService ──▶ python-roborock ──▶ S7
@@ -39,7 +40,10 @@ Manette USB/Bluetooth ──▶ app/gamepad.py (evdev) ──┤
 | `app/robot.py` | **Seul point d'accès au robot.** Relevés périodiques, état partagé (`snapshot()`), commandes, télécommande, arrêt propre. |
 | `app/server.py` | Routes HTTP, validation des entrées (400), erreurs robot (409), démarrage et arrêt de l'application. Aucune logique robot. |
 | `app/gamepad.py` | Entrées de la manette → appels à `RobotService`. Calcul vitesse/rotation partagé (`to_motion`). |
-| `app/maprender.py` | Fonction pure : octets de la carte → `RenderedMap`. Une couleur unique par pièce. |
+| `app/maprender.py` | Fonction pure : octets de la carte → `RenderedMap`. Une couleur unique par pièce. Fournit aussi le repère (`Frame`) et la position du robot en mm. |
+| `app/zones.py` | Fonctions pures : pixels du plan ↔ millimètres du robot, carré autour d'un point, validation d'une zone tracée. |
+| `app/voice.py` | Liste officielle des voix Roborock (téléchargée par le Pi, gardée 6 h) et lecture des réponses son du robot. |
+| `app/settings.py` | Réglages de la page sur le Pi (`data/settings.json`, écriture atomique) : taille de « Aspirer ici ». |
 | `app/cache.py` | Cache de la bibliothèque sur disque (`data/cache.pkl`) : écriture atomique, fichier illisible ignoré. |
 | `app/labels.py` | Libellés français et familles d'états. Données seulement. |
 | `app/demo.py` | Faux S7 et faux appartement (simulateur de python-roborock). Sert au mode démo **et à tous les tests**. |
@@ -51,8 +55,13 @@ Flux : **un seul** `RobotService` interroge le robot (3 s en activité, 10 s au 
 pages lisent `/api/state` (toutes les 2,5 s) ; le PNG du plan est mis en cache par version
 (`<démarrage>-<n>`). La page choisit ses boutons selon `status.family`
 (`cleaning`, `spot`, `paused`, `returning`, `docked`, `remote`, `error`, `idle`).
-`spot` (nettoyage localisé, « Aspirer ici ») n'a pas de pause, seulement « Arrêter » : reprendre un
-nettoyage localisé en pause est ambigu sur un Roborock et pourrait lancer tout l'appartement.
+`spot` ne vient plus que du bouton du robot (nettoyage localisé) : pas de pause, seulement
+« Arrêter », car sa reprise est ambiguë. « Aspirer ici » envoie une **zone** (`app_zoned_clean`)
+carrée autour du robot, de la taille choisie : le nettoyage localisé Roborock a une taille fixe.
+
+Démarrer un nettoyage passe toujours par `_start_cleaning` / `_confirm_started` : on relit l'état
+jusqu'à voir le robot nettoyer, sinon erreur affichée. Avant, `_leave_remote` relit l'état et
+attend que le robot ait vraiment quitté la télécommande (voir piège 8).
 
 ## Règles non négociables
 
@@ -95,13 +104,16 @@ nettoyage localisé en pause est ambigu sur un Roborock et pourrait lancer tout 
 
 - Seul `robot.py` parle à python-roborock pour piloter le robot. `server.py` et `gamepad.py`
   n'utilisent que l'interface publique de `RobotService` : `snapshot`, `family`, `action`,
-  `set_option`, `rc_start`, `rc_move`, `rc_end`, `map_png`, `map_version`, `start`, `stop`.
+  `set_option`, `rc_start`, `rc_move`, `rc_end`, `voices`, `install_voice`, `set_volume`, `settings`,
+  `map_png`, `map_version`, `start`, `stop`.
   (`demo.py`, `login.py` et le démarrage dans `server.py` touchent aussi la bibliothèque : c'est voulu.)
 - Le serveur normalise les données ; la page leur fait confiance. Exemple : le cap du robot est
   toujours fourni (`0` s'il manque), la page ne le vérifie pas.
 - Toute valeur partagée entre Python et JavaScript est protégée par `tests/test_contract.py`
-  (échelle du plan, cadence et durée des mouvements, familles d'états). Une nouvelle valeur partagée,
-  c'est un nouveau test de contrat.
+  (échelle du plan, cadence et durée des mouvements, familles d'états, plus petite zone, actions
+  envoyées par la page). Une nouvelle valeur partagée, c'est un nouveau test de contrat.
+- Voix : la page n'envoie qu'un numéro ; l'adresse du pack vient de la liste Roborock (hôtes
+  Roborock/Xiaomi en https uniquement). Ne jamais accepter une adresse venant du navigateur.
 
 ### Sécurité du robot (critique : il roule dans une maison avec des enfants)
 
@@ -173,7 +185,9 @@ async def test_locate_from_the_page(demo):
    y compris dans python-roborock. D'où `with_timeout` et les drapeaux `_stopping`.
 2. **Robot injoignable** : la page garde le plan et les pièces (données en cache) mais désactive les
    commandes (`ready: false`). Ne pas renvoyer un état périmé comme s'il était frais.
-3. **Joystick** : un doigt posé pile au centre puis glissé doit relancer les envois (`pointermove`).
+3. **Joystick et clavier** : un doigt posé pile au centre puis glissé doit relancer les envois
+   (`pointermove`), et la boucle d'envoi relit l'entrée après chaque arrêt (une touche enfoncée
+   pendant l'envoi de l'arrêt était perdue : `test_key_pressed_while_the_stop_is_being_sent`).
 4. **aioresponses** ne fonctionne pas avec aiohttp ≥ 3.14 : la démo remplace directement
    `create_web_api_wrapper` et `create_v1_channel`. aioresponses reste installé car `roborock.testing` l'importe.
 5. Couverture JS : V8 compte en unités UTF-16. Pas de caractère hors BMP (émoji) dans `app.js`
@@ -186,12 +200,21 @@ async def test_locate_from_the_page(demo):
    illisible. Règles générales : un fichier facultatif illisible ne doit jamais empêcher le service de
    démarrer ; tout fichier écrit par le service l'est de façon atomique ; tester avec les vrais
    chemins de la bibliothèque (le simulateur), pas seulement avec `InMemoryCache`.
+8. **« Aspirer ici » ne faisait rien, sans erreur (vu sur le vrai S7)** : l'ancienne version envoyait
+   `app_spot` 0,5 s après `app_rc_end`. Cause la plus probable : le robot n'a pas fini de quitter la
+   télécommande et ignore l'ordre (il se peut aussi que le S7 ignore `app_spot`, d'où le passage aux
+   zones). L'état en cache dit déjà « sorti » (`rc_active` repasse à faux tout de suite). D'où : relire
+   l'état, attendre la vraie sortie (`RC_EXIT_TIMEOUT_S`), puis vérifier le démarrage
+   (`START_CONFIRM_S`) pour qu'un ordre ignoré ne soit plus jamais silencieux. La démo imite ce
+   comportement (`DemoWorld._unless_driving`, `_status`) : ne pas le « simplifier ».
 
 **Pas encore vérifié sur le vrai S7** (ne pas « corriger » sans retour de Romain sur le vrai robot) :
 le sens de rotation (sinon `ROBOROCK_PAD_INVERT_TURN=1`), le fait que numéro de pièce sur la carte =
-numéro de segment pour le nettoyage par pièce, la télécommande quand le robot est sur sa base, et
-ce que fait le S7 à la fin d'un nettoyage localisé (la démo suppose qu'il s'arrête sur place).
-Constaté sur le vrai S7 : **il n'aspire pas en mode télécommande** ; d'où « Aspirer ici ».
+numéro de segment pour le nettoyage par pièce, la télécommande quand le robot est sur sa base,
+le sens des coordonnées d'une zone (la démo suit le décodeur de carte), l'adresse de la liste des
+voix (`/app/tanoss/voice-pkg/info`, reprise de local_roborock_server) et les états de
+`get_sound_progress` (3 = installée, 4 = échec, d'après python-miio).
+Constaté sur le vrai S7 : **il n'aspire pas en mode télécommande**, et aucune commande ne le permet.
 
 ## Définition de « terminé »
 

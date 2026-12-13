@@ -22,6 +22,8 @@ from vacuum_map_parser_base.config.size import Size, Sizes
 from vacuum_map_parser_base.map_data import MapData, Point
 from vacuum_map_parser_roborock.map_data_parser import RoborockMapDataParser
 
+from .zones import Frame
+
 _LOGGER = logging.getLogger(__name__)
 
 MAP_SCALE = 4
@@ -71,16 +73,19 @@ class RenderedMap:
     png: bytes
     width: int
     height: int
+    frame: Frame  # pour passer du plan aux millimètres du robot
     rooms: list[dict[str, Any]] = field(default_factory=list)
     robot: dict[str, float] | None = None
     charger: dict[str, float] | None = None
     path: list[list[float]] = field(default_factory=list)
     current_room: int | None = None
+    robot_mm: tuple[float, float] | None = None
 
     def meta(self) -> dict[str, Any]:
         return {
             "width": self.width,
             "height": self.height,
+            "px_per_m": self.frame.px_per_m,
             "rooms": self.rooms,
             "robot": self.robot,
             "charger": self.charger,
@@ -145,9 +150,11 @@ class MapRenderer:
             png=buf.getvalue(),
             width=image.width,
             height=image.height,
+            frame=Frame(left=dims.left, top=dims.top, width=dims.width, height=dims.height, scale=dims.scale),
             rooms=rooms,
             robot=robot,
             charger=to_img(map_data.charger),
             path=path,
             current_room=map_data.vacuum_room,
+            robot_mm=(map_data.vacuum_position.x, map_data.vacuum_position.y) if robot else None,
         )

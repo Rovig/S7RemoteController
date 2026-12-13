@@ -35,7 +35,9 @@ def fast(monkeypatch):
     monkeypatch.setattr(robot, "MAP_REMOTE_S", 0.05)
     monkeypatch.setattr(robot, "RC_SYNC_GRACE_S", 0.3)
     monkeypatch.setattr(robot, "RC_PAUSE_WAIT_S", 0)
-    monkeypatch.setattr(robot, "RC_END_WAIT_S", 0)
+    monkeypatch.setattr(robot, "RC_EXIT_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(robot, "START_CONFIRM_S", 0.2)
+    monkeypatch.setattr(robot, "CONFIRM_POLL_S", 0.01)
     monkeypatch.setattr(robot, "CONNECT_RETRY_S", 0)
 
 

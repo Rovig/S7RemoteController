@@ -9,7 +9,7 @@ import pytest
 from helpers import make_opts, refresh
 from roborock.data.v1 import RoborockStateCode as S
 
-from app import gamepad, robot, server
+from app import gamepad, robot, server, voice
 from app.demo import DEMO_USER_DATA
 
 
@@ -50,6 +50,10 @@ async def test_setup_needed(unconfigured):
         ("GET", "/api/map.png"),
         ("POST", "/api/action"),
         ("POST", "/api/option"),
+        ("POST", "/api/setting"),
+        ("GET", "/api/voices"),
+        ("POST", "/api/voice"),
+        ("POST", "/api/volume"),
         ("POST", "/api/rc/move"),
     ):
         r = await unconfigured.request(method, path, json={})
@@ -67,7 +71,8 @@ def test_load_session(tmp_path):
 
 
 async def test_with_session_the_service_starts(aiohttp_client, tmp_path, monkeypatch):
-    write_session(tmp_path)
+    write_session(tmp_path, base_url="https://euiot.roborock.com")
+    (tmp_path / "settings.json").write_text('{"spot_size_m": 2}', encoding="utf-8")
     started = asyncio.Event()
 
     async def never_answers(params, cache=None):
@@ -81,6 +86,8 @@ async def test_with_session_the_service_starts(aiohttp_client, tmp_path, monkeyp
     service = app[server.SERVICE]
     assert service._robot_name == "Roborock S7"
     assert service._cache is not None
+    assert service.settings.spot_size_m == 2  # réglages relus depuis le Pi
+    assert isinstance(service._voices, voice.VoiceCatalog) and service._voices._region == "eu"
     data = await (await client.get("/api/state")).json()
     assert data["ready"] is False and data["message"] == "Connexion au compte Roborock…"
 
@@ -152,6 +159,56 @@ async def test_action_errors(demo, body, status):
 async def test_invalid_json(demo):
     assert (await demo.client.post("/api/action", data="pas du json")).status == 400
     assert (await demo.client.post("/api/action", json=[1, 2])).status == 400
+
+
+async def test_clean_here_and_zone(demo):
+    r = await demo.client.post("/api/action", json={"action": "clean_here"})
+    assert r.status == 200 and demo.sent[-1][0] == "app_zoned_clean"
+    r = await demo.client.post("/api/action", json={"action": "clean_zone", "zone": [80, 80, 240, 200], "repeat": 2})
+    assert r.status == 200 and demo.sent[-1][1][0][4] == 2
+    r = await demo.client.post("/api/action", json={"action": "clean_zone", "zone": [0, 0, 1, 1]})
+    assert r.status == 409 and "trop petite" in (await r.json())["error"]
+
+
+async def test_setting(demo):
+    r = await demo.client.post("/api/setting", json={"spot_size": 2})
+    assert r.status == 200 and demo.service.settings.spot_size_m == 2
+    data = await (await demo.client.get("/api/state")).json()
+    assert data["settings"]["spot_size"] == 2
+    assert (await demo.client.post("/api/setting", json={"spot_size": 9})).status == 400
+
+
+async def test_voices(demo):
+    data = await (await demo.client.get("/api/voices")).json()
+    assert [v["title"] for v in data["voices"]] == ["English", "Français", "Deutsch"]
+
+    class Down:
+        async def voices(self, model):
+            raise voice.VoiceError("Liste des voix Roborock injoignable (Internet ?).")
+
+    demo.service._voices = Down()
+    r = await demo.client.get("/api/voices")
+    assert r.status == 502 and "injoignable" in (await r.json())["error"]
+
+
+async def test_voice_install(demo):
+    r = await demo.client.post("/api/voice", json={"id": 7})
+    assert r.status == 200 and demo.sent[-1][0] == "dnld_install_sound"
+    data = await (await demo.client.get("/api/state")).json()
+    assert data["voice"]["install"]["title"] == "Deutsch"
+    r = await demo.client.post("/api/voice", json={"id": 5})
+    assert r.status == 409 and "déjà en cours" in (await r.json())["error"]
+    for bad in ({"id": "7"}, {"id": True}, {}):
+        assert (await demo.client.post("/api/voice", json=bad)).status == 400
+
+
+async def test_volume(demo):
+    r = await demo.client.post("/api/volume", json={"volume": "40"})
+    assert r.status == 200 and demo.world.volume == 40
+    assert (await demo.client.post("/api/volume", json={"volume": "fort"})).status == 400
+    demo.service.online = False
+    r = await demo.client.post("/api/volume", json={"volume": 40})
+    assert r.status == 409 and "pas joignable" in (await r.json())["error"]
 
 
 async def test_option(demo):

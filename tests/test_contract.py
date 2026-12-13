@@ -3,7 +3,7 @@
 import inspect
 import re
 
-from app import gamepad, maprender
+from app import gamepad, maprender, zones
 from app.robot import RobotService
 from app.server import STATIC
 
@@ -36,3 +36,22 @@ def test_page_only_uses_state_families_the_server_produces():
     used = set(re.findall(r'fam(?:ily\(\))? [!=]== "(\w+)"', js))
     assert produced == {"remote", "spot", "cleaning", "returning", "docked", "paused", "error", "idle"}
     assert used and used <= produced
+
+
+def js_float(name: str) -> float:
+    match = re.search(rf"^const {name} = ([\d.]+);", (STATIC / "app.js").read_text(encoding="utf-8"), re.M)
+    assert match, f"{name} introuvable dans app.js"
+    return float(match.group(1))
+
+
+def test_smallest_zone_matches():
+    """La page refuse d'elle-même une zone que le serveur refuserait (message immédiat sous le doigt)."""
+    assert js_float("MIN_ZONE_M") == zones.MIN_SIDE_M
+
+
+def test_page_actions_exist_on_the_server():
+    """Chaque action envoyée par la page doit être connue du service, sinon « Action inconnue »."""
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    sent = set(re.findall(r'act\("(\w+)"', js))
+    known = set(RobotService.SIMPLE) | RobotService.LEAVE_REMOTE | {"rc_start", "rc_end"}
+    assert sent and sent <= known

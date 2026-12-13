@@ -311,7 +311,7 @@ class GamepadController:
 
     async def _clean(self) -> None:
         if self.service.rc_active:  # en télécommande le robot n'aspire pas : « Aspirer ici »
-            await self.service.action("spot")
+            await self.service.action("clean_here")
         elif self.service.family() == "cleaning":
             await self.service.action("pause")
         else:

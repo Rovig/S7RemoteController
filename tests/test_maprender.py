@@ -68,7 +68,15 @@ def test_missing_names_fall_back_to_room_number():
 
 def test_meta_contains_everything_the_page_needs():
     meta = render().meta()
-    assert set(meta) == {"width", "height", "rooms", "robot", "charger", "path", "current_room"}
+    assert set(meta) == {"width", "height", "px_per_m", "rooms", "robot", "charger", "path", "current_room"}
+    assert meta["px_per_m"] == 1000 / 50 * MAP_SCALE
+
+
+def test_robot_position_in_millimetres_and_back():
+    """Le service a besoin des millimètres du robot pour « Aspirer ici » et les zones tracées."""
+    m = MapRenderer().render(demo.build_map((37, 81, 0), []))
+    assert m.robot_mm == demo.cell_to_mm(37, 81)
+    assert m.frame.to_mm(m.robot["x"], m.robot["y"]) == demo.cell_to_mm(37, 81)
 
 
 def test_empty_map_is_rejected():
@@ -88,7 +96,7 @@ def test_map_without_robot_charger_or_path():
     parsed.path = None
     renderer._parser.parse = lambda raw: parsed
     m = renderer.render(b"raw")
-    assert m.robot is None and m.charger is None and m.path == []
+    assert m.robot is None and m.charger is None and m.path == [] and m.robot_mm is None
 
 
 def test_robot_heading_is_always_provided():

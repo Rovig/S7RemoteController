@@ -9,6 +9,7 @@ const POLL_MS = 2500;
 const POLL_HIDDEN_MS = 20000;
 const MAP_SCALE = 4; // = maprender.MAP_SCALE (vérifié par tests/test_contract.py)
 const SEND_EVERY_MS = 200; // télécommande : un ordre toutes les 200 ms, chacun dure gamepad.MOVE_MS
+const MIN_ZONE_M = 0.5; // = zones.MIN_SIDE_M
 
 const store = {
   get(key, fallback) {
@@ -109,7 +110,9 @@ const DONE = {
   locate: "Le robot sonne",
   rc_end: "Pilotage arrêté",
   rc_start: "Télécommande prête",
-  spot: "Nettoyage localisé lancé",
+  clean_here: "Le robot aspire autour de lui",
+  zone: "Nettoyage de la zone lancé",
+  vacuum_only: "Nettoyage lancé sans eau. Le débit d'eau reste sur Arrêt.",
 };
 
 async function act(action, extra = {}) {
@@ -119,13 +122,12 @@ async function act(action, extra = {}) {
   renderControls();
   try {
     await post("/api/action", { action, ...extra });
-    if (action === "clean_rooms") {
-      toast(`Nettoyage lancé : ${extra.label}`);
+    toast(extra.toast || DONE[extra.done || action]);
+    if (extra.rooms?.length) {
       S.selected.clear();
       renderSelection();
-    } else {
-      toast(DONE[extra.done || action]);
     }
+    if (action === "clean_zone") endZone();
     ok = true;
   } catch (err) {
     toast(err.message, "error");
@@ -152,6 +154,8 @@ function apply(data) {
   renderRooms();
   renderControls();
   renderSettings();
+  renderSpotSize();
+  renderSound();
   renderPad();
   renderCare();
   renderDrive();
@@ -397,7 +401,8 @@ function renderOverlay() {
   const svg = $("#overlay");
   const [vw, vh] = rotatedSize();
   const k = unitsPerPx();
-  if (!changed("overlay", [S.mapVersion, S.rotation, k.toFixed(3), [...S.selected], family()])) return;
+  const spot = S.data.settings.spot_size;
+  if (!changed("overlay", [S.mapVersion, S.rotation, k.toFixed(3), [...S.selected], family(), zone.rect, spot])) return;
   svg.setAttribute("viewBox", `0 0 ${vw} ${vh}`);
   const m = S.meta;
   const cleaning = family() === "cleaning" || family() === "remote";
@@ -412,6 +417,17 @@ function renderOverlay() {
     inner += `<g transform="translate(${m.charger.x} ${m.charger.y})">
       <rect class="dock-body" x="${-r}" y="${-r}" width="${2 * r}" height="${2 * r}" rx="${r * 0.35}"/>
       <path class="dock-bolt" transform="scale(${r / 10})" d="M1.5-7 -4.5 1h4l-1.5 6 6-8h-4z"/></g>`;
+  }
+  if (zone.rect) {
+    const [x0, y0, x1, y1] = zone.rect;
+    inner += `<rect class="zone-rect" x="${Math.min(x0, x1)}" y="${Math.min(y0, y1)}" width="${Math.abs(x1 - x0)}"
+      height="${Math.abs(y1 - y0)}" rx="${3 * k}" stroke-width="${2 * k}"/>`;
+  }
+  if (m.robot && family() === "remote") {
+    // Ce que « Aspirer ici » nettoierait : un carré autour du robot.
+    const half = (spot * m.px_per_m) / 2;
+    inner += `<rect class="spot-zone" x="${m.robot.x - half}" y="${m.robot.y - half}" width="${2 * half}" height="${2 * half}"
+      stroke-width="${1.5 * k}" stroke-dasharray="${6 * k} ${4 * k}"/>`;
   }
   if (m.robot) {
     const r = Math.max(15, 11 * k);
@@ -488,15 +504,80 @@ function roomFromView(vx, vy) {
   return hit ? S.rooms[hit - 1].id : null;
 }
 
+/* Point touché, en pixels de l'écran du plan (avant rotation inverse). */
+function viewPoint(e) {
+  const canvas = $("#map");
+  const rect = canvas.getBoundingClientRect();
+  return [((e.clientX - rect.left) * canvas.width) / rect.width, ((e.clientY - rect.top) * canvas.height) / rect.height];
+}
+
 $("#map").addEventListener("click", (e) => {
   // Le plan n'est cliquable qu'une fois affiché (le cadre est masqué avant).
-  const canvas = e.currentTarget;
-  const rect = canvas.getBoundingClientRect();
-  const vx = ((e.clientX - rect.left) * canvas.width) / rect.width;
-  const vy = ((e.clientY - rect.top) * canvas.height) / rect.height;
-  const id = roomFromView(vx, vy);
+  if (zone.mode) return; // on trace une zone : pas de choix de pièce
+  const id = roomFromView(...viewPoint(e));
   if (id != null) toggleRoom(id);
 });
+
+/* ------------------------------------------------------------ zone tracée au doigt */
+
+const zone = { mode: false, rect: null, start: null, small: false };
+
+function imagePoint(e) {
+  const [x, y] = fromView(...viewPoint(e));
+  return [Math.min(Math.max(x, 0), S.w), Math.min(Math.max(y, 0), S.h)];
+}
+
+function zoneSize() {
+  const [x0, y0, x1, y1] = zone.rect;
+  return [Math.abs(x1 - x0) / S.meta.px_per_m, Math.abs(y1 - y0) / S.meta.px_per_m];
+}
+
+function endZone() {
+  zone.mode = false;
+  zone.rect = null;
+  zone.start = null;
+  zone.small = false;
+  renderZone();
+}
+
+function renderZone() {
+  $("#zone-btn").setAttribute("aria-pressed", String(zone.mode));
+  $("#frame").classList.toggle("zoning", zone.mode);
+  renderOverlay();
+  renderRooms();
+  renderControls();
+}
+
+$("#zone-btn").addEventListener("click", () => {
+  if (zone.mode) { endZone(); return; }
+  zone.mode = true;
+  S.selected.clear(); // une zone ou des pièces, pas les deux
+  renderMap();
+  renderZone();
+});
+
+$("#map").addEventListener("pointerdown", (e) => {
+  if (!zone.mode) return;
+  e.preventDefault();
+  e.currentTarget.setPointerCapture(e.pointerId);
+  zone.start = imagePoint(e);
+  zone.rect = null;
+  zone.small = false;
+});
+$("#map").addEventListener("pointermove", (e) => {
+  if (!zone.start) return;
+  zone.rect = [...zone.start, ...imagePoint(e)];
+  renderOverlay();
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  $("#map").addEventListener(type, () => {
+    if (!zone.start) return;
+    zone.start = null;
+    zone.small = !zone.rect || Math.min(...zoneSize()) < MIN_ZONE_M;
+    if (zone.small) zone.rect = null;
+    renderZone();
+  });
+}
 
 $("#rotate").addEventListener("click", () => {
   S.rotation = (S.rotation + 90) % 360;
@@ -511,6 +592,7 @@ if ("ResizeObserver" in window) {
 /* ------------------------------------------------------------ pièces */
 
 function toggleRoom(id) {
+  if (zone.mode) endZone();
   if (S.selected.has(id)) S.selected.delete(id);
   else S.selected.add(id);
   renderSelection();
@@ -540,7 +622,14 @@ function renderRooms() {
   }).join("");
   if (focused) box.querySelector(`[data-room="${focused}"]`)?.focus();
   const hint = $("#hint");
-  if (!rooms.length) hint.textContent = S.data?.ready ? "Aucune pièce sur la carte pour l'instant." : "";
+  if (zone.rect) {
+    const [w, h] = zoneSize();
+    hint.textContent = `Zone de ${num(w, 1)} × ${num(h, 1)} m. Glissez à nouveau pour la retracer.`;
+  } else if (zone.mode) {
+    hint.textContent = zone.small
+      ? "Zone trop petite : tracez au moins 50 cm de côté."
+      : "Glissez sur le plan pour tracer la zone à nettoyer.";
+  } else if (!rooms.length) hint.textContent = S.data?.ready ? "Aucune pièce sur la carte pour l'instant." : "";
   else if (S.selected.size) hint.textContent = `${S.selected.size} pièce${S.selected.size > 1 ? "s" : ""} choisie${S.selected.size > 1 ? "s" : ""}. Touchez encore pour retirer.`;
   else hint.textContent = "Touchez les pièces à nettoyer, ou nettoyez tout.";
 }
@@ -554,7 +643,20 @@ $("#rooms").addEventListener("click", (e) => {
 
 function cleanRoomsAction(prefix = "Nettoyer") {
   const label = selectionPhrase();
-  return { text: `${prefix} ${label}`, run: () => act("clean_rooms", { rooms: [...S.selected], repeat: S.repeat, label }) };
+  const toast = `Nettoyage lancé : ${label}`;
+  return { text: `${prefix} ${label}`, run: () => act("clean_rooms", { rooms: [...S.selected], repeat: S.repeat, toast }) };
+}
+
+function zoneAction(text) {
+  return { text, run: () => act("clean_zone", { zone: zone.rect.map(Math.round), repeat: S.repeat, done: "zone" }) };
+}
+
+/* « Aspirer sans eau » : seulement si la serpillière est en place et l'eau ouverte. */
+function vacuumOnlyAction(st) {
+  const off = S.data.options?.water.find((o) => o.value === "off");
+  if (!off || st?.mop_attached !== true || st.water === off.code) return [];
+  const text = S.selected.size ? `Aspirer ${selectionPhrase()} sans eau` : "Tout aspirer sans eau";
+  return [{ text, run: () => act("vacuum_only", { rooms: [...S.selected], repeat: S.repeat }) }];
 }
 
 /* Chaque commande est définie une seule fois ; renderControls choisit lesquelles montrer. */
@@ -565,7 +667,8 @@ const BUTTONS = {
   stop: { text: "Arrêter", run: () => act("stop") },
   home: { text: "Rentrer à la base", run: () => act("home") },
   locate: { text: "Faire sonner", run: () => act("locate") },
-  spot: { text: "Aspirer ici", run: () => act("spot") },
+  spot: { text: "Aspirer ici", run: () => act("clean_here") },
+  clearZone: { text: "Effacer la zone", run: () => endZone() },
   remote: { text: "Télécommander", run: () => startDriving() },
   remoteHere: { text: "Télécommander depuis cet écran", run: () => openDrive() },
   stopRemote: { text: "Arrêter le pilotage", tone: "pause", run: () => stopDriving() },
@@ -576,7 +679,9 @@ function renderControls() {
   const ready = !!(S.data?.ready && st) && !S.offline;
   const fam = st?.family;
   const B = BUTTONS;
-  const instead = S.selected.size ? [{ ...cleanRoomsAction("Nettoyer plutôt"), cls: "instead" }] : [];
+  let instead = [];
+  if (zone.rect) instead = [{ ...zoneAction("Nettoyer plutôt la zone"), cls: "instead" }];
+  else if (S.selected.size) instead = [{ ...cleanRoomsAction("Nettoyer plutôt"), cls: "instead" }];
   let main;
   let extra;
   if (fam === "remote") {
@@ -593,9 +698,11 @@ function renderControls() {
     extra = [...instead, B.home, B.stop, B.remote];
   } else {
     main = S.selected.size ? cleanRoomsAction() : B.cleanAll;
+    if (zone.rect) main = zoneAction("Nettoyer la zone");
     extra = [B.locate, B.remote];
     if (fam === "returning") extra.unshift(B.pause);
     else if (fam !== "docked") extra.unshift(B.home, B.spot); // robot arrêté hors de sa base
+    extra.unshift(...(zone.rect ? [B.clearZone] : vacuumOnlyAction(st)));
   }
   const primary = $("#primary");
   primary.hidden = fam === "remote" && drive.open; // le panneau a déjà son bouton d'arrêt
@@ -664,11 +771,129 @@ document.querySelectorAll(".seg[data-kind]").forEach((seg) => {
   });
 });
 
+let pendingSpot = null;
+
+function renderSpotSize() {
+  const set = S.data?.settings;
+  $("#set-spot").hidden = !set;
+  if (!set) return;
+  const current = pendingSpot ?? set.spot_size;
+  $("#drive-spot").textContent = `Aspirer ici (${num(current, 1)} m)`;
+  const seg = $("#spot-size");
+  if (!changed("spot", [set.spot_sizes, current])) return;
+  seg.innerHTML = set.spot_sizes.map((v) =>
+    `<button type="button" data-size="${v}" aria-pressed="${v === current}">${num(v, 1)} m</button>`).join("");
+  for (const btn of seg.querySelectorAll("button")) btn.onclick = () => setSpotSize(Number(btn.dataset.size));
+}
+
+async function setSpotSize(size) {
+  pendingSpot = size;
+  renderSpotSize();
+  try {
+    await post("/api/setting", { spot_size: size });
+    toast(`« Aspirer ici » : ${num(size, 1)} m de côté`);
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    pendingSpot = null;
+    poll();
+  }
+}
+
 $("#repeat").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-repeat]");
   if (!btn) return;
   S.repeat = Number(btn.dataset.repeat);
   $("#repeat").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+});
+
+/* ------------------------------------------------------------ voix et volume */
+
+const sound = { voices: null, error: "", loading: false, dragging: false };
+
+async function loadVoices() {
+  sound.loading = true;
+  sound.error = "";
+  renderSound();
+  try {
+    const res = await fetch("/api/voices", { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    sound.voices = data.voices;
+  } catch (err) {
+    sound.error = err.message;
+  } finally {
+    sound.loading = false;
+    renderSound();
+  }
+}
+
+function voiceNote(install) {
+  if (sound.error) return sound.error;
+  if (sound.loading) return "Chargement des voix Roborock…";
+  if (install?.state === "installing") return `Installation de « ${install.title} » : ${install.progress} %`;
+  if (install?.state === "done") return `Voix « ${install.title} » installée.`;
+  if (install?.state === "failed") return install.message;
+  return "Voix proposées par Roborock. Le robot télécharge celle que vous choisissez.";
+}
+
+function renderSound() {
+  const panel = $("#sound-panel");
+  panel.hidden = !S.data?.ready || S.offline;
+  if (panel.hidden) return;
+  if (sound.voices === null && !sound.loading && !sound.error) loadVoices(); // une fois, à la première ouverture
+  const v = S.data.voice;
+  const volume = $("#volume");
+  if (!sound.dragging && v.volume !== null) volume.value = v.volume;
+  $("#volume-out").textContent = `${volume.value} %`;
+
+  const sel = $("#voice-select");
+  const list = sound.voices || [];
+  if (changed("voices", [list, v.current])) {
+    sel.innerHTML = list.map((x) => {
+      const here = x.id === v.current;
+      return `<option value="${x.id}"${here ? " selected" : ""}>${esc(x.title)}${here ? " (actuelle)" : ""}</option>`;
+    }).join("");
+  }
+  const busy = v.install?.state === "installing";
+  sel.disabled = busy || !list.length;
+  const apply = $("#voice-apply");
+  apply.textContent = sound.error ? "Réessayer" : "Installer";
+  apply.disabled = sound.loading || busy || (!sound.error && Number(sel.value) === v.current);
+  const note = $("#voice-note");
+  note.dataset.tone = sound.error || v.install?.state === "failed" ? "error" : "";
+  note.textContent = voiceNote(v.install);
+}
+
+$("#voice-select").addEventListener("change", renderSound);
+
+$("#voice-apply").addEventListener("click", async () => {
+  if (sound.error) { loadVoices(); return; }
+  try {
+    await post("/api/voice", { id: Number($("#voice-select").value) });
+    toast("Installation de la voix lancée");
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    poll();
+  }
+});
+
+$("#volume").addEventListener("input", () => {
+  sound.dragging = true;
+  $("#volume-out").textContent = `${$("#volume").value} %`;
+});
+$("#volume").addEventListener("change", async () => {
+  const value = Number($("#volume").value);
+  try {
+    await post("/api/volume", { volume: value });
+    toast(`Volume réglé à ${value} %`);
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    sound.dragging = false;
+    poll();
+  }
 });
 
 /* ------------------------------------------------------------ entretien */
@@ -755,7 +980,8 @@ function driveInput() {
 }
 
 /* Tant qu'on pousse : un ordre toutes les 200 ms (chacun dure 0,6 s au plus).
-   Au relâchement : un ordre d'arrêt. Si le réseau coupe, le robot s'arrête seul. */
+   Au relâchement : un ordre d'arrêt, puis on relit l'entrée (une touche a pu être enfoncée
+   pendant l'envoi). Si le réseau coupe, le robot s'arrête seul. */
 function kickDrive() {
   if (!drive.loop) drive.loop = driveLoop().finally(() => { drive.loop = null; });
 }
@@ -774,8 +1000,7 @@ async function driveLoop() {
       return;
     }
     drive.moving = moving;
-    if (!moving) return;
-    await sleep(Math.max(0, SEND_EVERY_MS - (performance.now() - started)));
+    if (moving) await sleep(Math.max(0, SEND_EVERY_MS - (performance.now() - started)));
   }
   // Panneau fermé en roulant : rien à envoyer, la sortie de télécommande arrête le robot
   // et chaque mouvement expire de lui-même au bout de 0,6 s.
@@ -853,7 +1078,7 @@ $("#drive-fast").addEventListener("click", () => { drive.fast = !drive.fast; ren
 $("#drive-stop").addEventListener("click", stopDriving);
 $("#drive-spot").addEventListener("click", () => {
   closeDrive();
-  act("spot"); // le service quitte la télécommande puis lance le nettoyage localisé
+  act("clean_here"); // le service attend que le robot ait quitté la télécommande, puis lance la zone
 });
 
 poll();

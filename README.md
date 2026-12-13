@@ -86,6 +86,12 @@ puis ouvrir `http://raspberrypi.local:8081`. Ça fonctionne aussi sur le Mac :
 - **Toucher une pièce** sur le plan (ou son nom sous le plan) l'ajoute à la sélection. Le gros
   bouton devient « Nettoyer Cuisine et Entrée ». Sans sélection, il propose « Tout nettoyer ».
 - Pendant le nettoyage, le gros bouton devient « Mettre en pause », puis « Reprendre ».
+- **Le bouton cadre** (à côté de ⟳) sert à tracer une zone : glisser le doigt sur le plan dessine
+  un rectangle, puis « Nettoyer la zone » l'envoie au robot (50 cm de côté au minimum). « Passages »
+  dans les réglages vaut aussi pour les zones.
+- **« Tout aspirer sans eau »** (ou « Aspirer Cuisine sans eau ») coupe l'eau de la serpillière, puis
+  lance le nettoyage. Le bouton n'apparaît que si la serpillière est en place et l'eau ouverte.
+  Le débit d'eau reste ensuite sur « Arrêt » : le remettre dans les réglages pour laver.
 - **Le bouton ⟳** tourne le plan d'un quart de tour, pour qu'il corresponde à la façon dont
   vous voyez l'appartement. Le choix est mémorisé par appareil.
 - Les noms des pièces sont ceux de l'application Roborock. Pour renommer ou redécouper les
@@ -98,9 +104,11 @@ Le bouton **« Télécommander »** passe le robot en télécommande et ouvre un
 de l'écran. Le plan reste visible au-dessus.
 
 - Glisser le rond pour conduire : vers le haut pour avancer, sur les côtés pour tourner sur place.
-- **Le robot n'aspire pas pendant le pilotage** (c'est pareil dans l'application Roborock). Une fois
-  à l'endroit voulu, **« Aspirer ici »** lance un nettoyage localisé d'environ 1,5 m autour de lui.
-  Le même bouton apparaît quand le robot est arrêté hors de sa base.
+- **Le robot n'aspire pas pendant le pilotage** : le S7 n'a aucune commande pour ça (c'est pareil
+  dans l'application Roborock). Une fois à l'endroit voulu, **« Aspirer ici »** fait nettoyer un
+  carré autour du robot, dessiné en pointillés sur le plan. Sa taille (1 m, 1,5 m, 2 m ou 3 m de
+  côté) se choisit dans les réglages. Ensuite, le robot rentre à sa base. Le même bouton apparaît
+  quand le robot est arrêté hors de sa base.
 - Relâcher pour arrêter.
 - **Rapide** passe à pleine vitesse.
 - **Arrêter le pilotage** rend la main au robot.
@@ -186,6 +194,15 @@ Mettre à jour la bibliothèque Roborock (si Roborock change quelque chose de so
 sudo systemctl restart roborock-web
 ```
 
+## Voix et volume
+
+Le panneau **Voix et volume** règle le volume (le robot joue un son pour qu'on l'entende) et
+change sa voix parmi celles que Roborock propose pour le S7. Le robot télécharge lui-même la
+voix choisie ; la page affiche la progression.
+
+Il n'est pas possible de lui faire dire d'autres phrases : depuis le S6, Roborock signe ses packs
+de voix, et le robot refuse tout pack qui ne vient pas de Roborock (il faudrait le rooter).
+
 ## Sécurité
 
 - La page n'a pas de mot de passe : **toute personne connectée au Wi-Fi de la maison peut
@@ -214,6 +231,8 @@ sudo systemctl restart roborock-web
 | Le plan n'apparaît pas | Le robot n'a pas encore de carte enregistrée : lancer une cartographie depuis l'application. |
 | La manette n'apparaît pas | Vérifier qu'elle est vue par le Pi : `ls /dev/input/` doit lister des `event*`, et `journalctl -u roborock-web` dit « Manette connectée ». Après la première installation, redémarrer le Pi une fois (droits d'accès aux manettes). |
 | Le robot ne bouge pas à la manette | Le S7 refuse parfois la télécommande quand il est sur sa base ou en erreur : l'éloigner un peu de la base, puis réessayer. |
+| « Le robot a reçu l'ordre mais n'a pas démarré » | Le robot a répondu sans partir (bac, brosse, erreur en cours…). Regarder l'application Roborock, puis réessayer. |
+| « Liste des voix Roborock injoignable » | Le Pi n'arrive pas au serveur de Roborock : vérifier son accès à Internet, puis « Réessayer ». |
 | `login.py` refuse le code | Vérifier qu'il s'agit bien du compte de l'application Roborock (pas Xiaomi Home), et que les conditions d'utilisation ont été acceptées dans l'application. |
 
 ## Contenu du dossier
@@ -223,6 +242,9 @@ app/server.py      serveur web (aiohttp) et API
 app/robot.py       connexion au robot, état partagé, commandes
 app/gamepad.py     manette sur le Pi -> télécommande
 app/maprender.py   décodage et rendu du plan
+app/zones.py       zones : du plan aux millimètres du robot
+app/voice.py       liste des voix officielles Roborock
+app/settings.py    réglages de la page enregistrés sur le Pi (taille de « Aspirer ici »)
 app/demo.py        faux robot pour le mode démo
 app/labels.py      libellés en français
 app/static/        la page (HTML, CSS, JS, polices, icônes)

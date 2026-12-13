@@ -221,6 +221,14 @@ h1, h2, h3, p { margin: 0; }
   cursor: pointer;
 }
 .icon-btn svg { width: 22px; height: 22px; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+.icon-btn[aria-pressed="true"] svg { stroke: #fff; }
+.plan-tools { display: flex; gap: 8px; flex: none; }
+
+/* Zone tracée au doigt : le plan ne défile plus sous le doigt, la zone se dessine. */
+.frame.zoning #map { touch-action: none; cursor: crosshair; }
+.zone-rect { fill: rgb(47 59 209 / 0.16); stroke: var(--accent); stroke-linejoin: round; }
+.spot-zone { fill: rgb(47 59 209 / 0.08); stroke: var(--accent); stroke-linejoin: round; }
 
 .rooms { display: flex; flex-wrap: wrap; gap: 8px; }
 .room-chip {
@@ -307,6 +315,33 @@ h1, h2, h3, p { margin: 0; }
 }
 .seg button[aria-pressed="true"] { background: #fff; color: var(--ink); font-weight: 700; box-shadow: 0 1px 2px rgb(30 35 51 / 0.12); }
 .seg button:disabled { cursor: default; opacity: 0.5; }
+
+.volume-row, .voice-row { display: flex; align-items: center; gap: 12px; }
+#volume { flex: 1; accent-color: var(--accent); min-height: 40px; }
+#volume-out { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
+#voice-select {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  font: inherit;
+  color: inherit;
+}
+#voice-apply {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+#voice-apply:disabled { background: var(--line); color: var(--ink-2); cursor: default; }
+#voice-note[data-tone="error"] { color: var(--red); }
 
 .pad-status { color: var(--ink-2); }
 .pad-status strong { color: var(--ink); }

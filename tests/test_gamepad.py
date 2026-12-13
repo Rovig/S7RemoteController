@@ -5,7 +5,7 @@ from collections import namedtuple
 from types import SimpleNamespace
 
 import pytest
-from helpers import refresh, swallow_cancellation_once, wait_for
+from helpers import swallow_cancellation_once, wait_for
 from roborock.data.v1 import RoborockStateCode as S
 
 from app import gamepad as gp
@@ -246,8 +246,7 @@ async def test_buttons_drive_the_robot(demo, fast_pad):
     await press(pad, gp.BTN_WEST)
     assert [c for c, _ in demo.sent][-1] == "find_me"
     await press(pad, gp.BTN_START)
-    await refresh(demo)
-    assert demo.service.family() == "cleaning"
+    assert await wait_for(lambda: demo.service.family() == "cleaning")
     await press(pad, gp.BTN_START)
     assert [c for c, _ in demo.sent][-1] == "app_pause"
     await press(pad, gp.BTN_NORTH)
@@ -260,7 +259,8 @@ async def test_start_while_driving_cleans_here(demo, fast_pad):
     await pad.start(reader=False)
     await press(pad, gp.BTN_SOUTH)  # pilotage
     await press(pad, gp.BTN_START)  # « Aspirer ici »
-    assert [c for c, _ in demo.sent][-2:] == ["app_rc_end", "app_spot"]
+    assert await wait_for(lambda: demo.world.sim.status.state == S.zoned_cleaning)
+    assert [c for c, _ in demo.sent][-2:] == ["app_rc_end", "app_zoned_clean"]
     assert not demo.service.rc_active
     await pad.stop()
 

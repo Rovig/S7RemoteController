@@ -18,10 +18,11 @@ from roborock.data import UserData
 from roborock.devices.cache import InMemoryCache
 from roborock.devices.device_manager import UserParams
 
-from . import gamepad
+from . import gamepad, voice
 from .cache import SafeFileCache
-from .demo import DEMO_USER_DATA, demo_cloud
+from .demo import DEMO_USER_DATA, DEMO_VOICES, demo_cloud
 from .robot import RobotError, RobotService, with_timeout
+from .settings import Settings
 
 _LOGGER = logging.getLogger("roborock_web")
 STATIC = pathlib.Path(__file__).parent / "static"
@@ -64,12 +65,18 @@ async def on_startup(app: web.Application) -> None:
             UserParams(username="demo@example.com", user_data=DEMO_USER_DATA),
             cache=InMemoryCache(),
             demo=True,
+            voices=voice.StaticCatalog(DEMO_VOICES),
         )
     else:
         params = load_session(opts.data_dir)
         if params is not None:
-            cache = SafeFileCache(opts.data_dir / "cache.pkl")
-            service = RobotService(params, cache=cache, robot_name=opts.robot or None)
+            service = RobotService(
+                params,
+                cache=SafeFileCache(opts.data_dir / "cache.pkl"),
+                robot_name=opts.robot or None,
+                settings=Settings(opts.data_dir / "settings.json"),
+                voices=voice.VoiceCatalog(voice.region_of(params.base_url)),
+            )
     app[SERVICE] = service
     app[GAMEPAD] = None
     if service:
@@ -150,7 +157,7 @@ async def api_action(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         return web.json_response({"error": "Valeur invalide"}, status=400)
     try:
-        await service.action(str(data.get("action", "")), rooms=rooms, repeat=repeat)
+        await service.action(str(data.get("action", "")), rooms=rooms, repeat=repeat, zone=data.get("zone"))
     except RobotError as err:
         return web.json_response({"error": str(err)}, status=409)
     _LOGGER.info("Action %s depuis %s", data.get("action"), request.remote)
@@ -164,6 +171,52 @@ async def api_option(request: web.Request) -> web.Response:
         await service.set_option(str(data.get("kind", "")), int(data.get("code")))
     except (TypeError, ValueError):
         return web.json_response({"error": "Valeur invalide"}, status=400)
+    except RobotError as err:
+        return web.json_response({"error": str(err)}, status=409)
+    return web.json_response({"ok": True})
+
+
+async def api_setting(request: web.Request) -> web.Response:
+    service = _service(request)
+    data = await _json(request)
+    try:
+        service.settings.set_spot_size(data.get("spot_size"))
+    except ValueError:
+        return web.json_response({"error": "Valeur invalide"}, status=400)
+    return web.json_response({"ok": True})
+
+
+async def api_voices(request: web.Request) -> web.Response:
+    service = _service(request)
+    try:
+        voices = await service.voices()
+    except RobotError as err:
+        return web.json_response({"error": str(err)}, status=502)
+    return web.json_response({"voices": voices}, headers={"Cache-Control": "no-store"})
+
+
+async def api_voice(request: web.Request) -> web.Response:
+    service = _service(request)
+    data = await _json(request)
+    voice_id = data.get("id")
+    if not isinstance(voice_id, int) or isinstance(voice_id, bool):
+        return web.json_response({"error": "Valeur invalide"}, status=400)
+    try:
+        await service.install_voice(voice_id)
+    except RobotError as err:
+        return web.json_response({"error": str(err)}, status=409)
+    return web.json_response({"ok": True})
+
+
+async def api_volume(request: web.Request) -> web.Response:
+    service = _service(request)
+    data = await _json(request)
+    try:
+        volume = int(data.get("volume"))
+    except (TypeError, ValueError):
+        return web.json_response({"error": "Valeur invalide"}, status=400)
+    try:
+        await service.set_volume(volume)
     except RobotError as err:
         return web.json_response({"error": str(err)}, status=409)
     return web.json_response({"ok": True})
@@ -199,6 +252,10 @@ def make_app(opts: argparse.Namespace) -> web.Application:
     app.router.add_get("/api/map.png", api_map)
     app.router.add_post("/api/action", api_action)
     app.router.add_post("/api/option", api_option)
+    app.router.add_post("/api/setting", api_setting)
+    app.router.add_get("/api/voices", api_voices)
+    app.router.add_post("/api/voice", api_voice)
+    app.router.add_post("/api/volume", api_volume)
     app.router.add_post("/api/rc/move", api_rc_move)
     app.router.add_static("/static/", STATIC, append_version=False)
     return app

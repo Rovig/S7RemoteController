@@ -46,9 +46,14 @@
         </div>
         <div class="plan-bar">
           <p class="hint" id="hint">Touchez les pièces à nettoyer.</p>
-          <button class="icon-btn" id="rotate" type="button" title="Tourner le plan" aria-label="Tourner le plan d'un quart de tour">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
-          </button>
+          <div class="plan-tools">
+            <button class="icon-btn" id="zone-btn" type="button" aria-pressed="false" title="Tracer une zone" aria-label="Tracer une zone à nettoyer sur le plan">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><path d="M9 12h6M12 9v6"/></svg>
+            </button>
+            <button class="icon-btn" id="rotate" type="button" title="Tourner le plan" aria-label="Tourner le plan d'un quart de tour">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            </button>
+          </div>
         </div>
         <div class="rooms" id="rooms" role="group" aria-label="Pièces à nettoyer"></div>
       </section>
@@ -60,7 +65,7 @@
         <section class="drive" id="drive" aria-labelledby="drive-title" hidden>
           <div class="drive-head">
             <h2 id="drive-title">Télécommande</h2>
-            <p class="drive-hint">Glissez le rond pour conduire, relâchez pour arrêter. Le robot n'aspire qu'avec « Aspirer ici ».<span class="keys-hint"> Au clavier : flèches ou ZQSD, Maj pour aller vite, Échap pour arrêter.</span></p>
+            <p class="drive-hint">Glissez le rond pour conduire, relâchez pour arrêter. Le robot n'aspire pas en conduisant : amenez-le, puis « Aspirer ici ».<span class="keys-hint"> Au clavier : flèches ou ZQSD, Maj pour aller vite, Échap pour arrêter.</span></p>
           </div>
           <div class="stick" id="stick" role="application" aria-label="Joystick : glissez pour conduire le robot">
             <svg class="stick-marks" viewBox="0 0 100 100" aria-hidden="true">
@@ -105,12 +110,37 @@
             <div class="seg" data-kind="mop_route"></div>
           </div>
           <div class="setting">
-            <h3>Passages par pièce</h3>
+            <h3>Passages</h3>
             <div class="seg" id="repeat">
               <button type="button" data-repeat="1" aria-pressed="true">1 fois</button>
               <button type="button" data-repeat="2" aria-pressed="false">2 fois</button>
             </div>
-            <p class="note">S'applique quand vous choisissez des pièces.</p>
+            <p class="note">Pour les pièces choisies et les zones tracées.</p>
+          </div>
+          <div class="setting" id="set-spot">
+            <h3>Taille de « Aspirer ici »</h3>
+            <div class="seg" id="spot-size"></div>
+            <p class="note">Carré autour du robot. Ensuite, il rentre à sa base.</p>
+          </div>
+        </section>
+
+        <section class="panel" id="sound-panel" aria-labelledby="sound-title" hidden>
+          <h2 id="sound-title">Voix et volume</h2>
+          <div class="setting">
+            <h3><label for="volume">Volume</label></h3>
+            <div class="volume-row">
+              <input type="range" id="volume" min="0" max="100" step="10">
+              <output id="volume-out" for="volume"></output>
+            </div>
+            <p class="note">Le robot joue un son au nouveau volume.</p>
+          </div>
+          <div class="setting">
+            <h3><label for="voice-select">Voix du robot</label></h3>
+            <div class="voice-row">
+              <select id="voice-select"></select>
+              <button type="button" id="voice-apply">Installer</button>
+            </div>
+            <p class="note" id="voice-note"></p>
           </div>
         </section>
 

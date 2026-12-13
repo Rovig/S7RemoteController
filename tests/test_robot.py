@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 from helpers import refresh, swallow_cancellation_once, wait_for
 from roborock.data.v1 import RoborockStateCode as S
-from roborock.data.v1.v1_code_mappings import RoborockErrorCode, RoborockInCleaning
+from roborock.data.v1.v1_code_mappings import RoborockErrorCode
 
-from app import robot
-from app.demo import ROOMS
+from app import robot, voice
+from app.demo import ROOMS, cell_to_mm
 from app.robot import RobotError, RobotService, _enum_name
 
 
@@ -93,8 +93,8 @@ def test_options_are_filtered_and_deduplicated():
     opt = lambda value, code: SimpleNamespace(value=value, code=code)  # noqa: E731
     st = SimpleNamespace(fan=[opt("quiet", 101), opt("custom", 106), opt("quiet", 101), opt("strange_mode", 110)])
     assert RobotService._options(st, "fan", {"quiet": "Silencieux"}) == [
-        {"code": 101, "label": "Silencieux"},
-        {"code": 110, "label": "Strange mode"},
+        {"code": 101, "value": "quiet", "label": "Silencieux"},
+        {"code": 110, "value": "strange_mode", "label": "Strange mode"},
     ]
 
 
@@ -135,11 +135,12 @@ async def test_start_pause_resume_segment(demo):
 
 
 async def test_resume_zone_and_plain_start(demo):
-    st = demo.service._device.v1_properties.status
-    st.state, st.in_cleaning = S.paused, RoborockInCleaning.zone_clean_not_complete
+    await demo.service.action("clean_zone", zone=[80, 80, 240, 200])
+    await demo.service.action("pause")
     await demo.service.action("start")
     assert commands(demo.sent)[-1] == "resume_zoned_clean"
-    st.state, st.in_cleaning = S.charging, RoborockInCleaning.complete
+    assert demo.world.sim.status.state == S.zoned_cleaning
+    demo.world.sim.status.state = S.charging
     await demo.service.action("start")
     assert commands(demo.sent)[-1] == "app_start"
     assert demo.world.sim.status.state == S.cleaning
@@ -154,20 +155,116 @@ async def test_simple_actions(demo, action, command):
     assert commands(demo.sent)[-1] == command
 
 
-async def test_clean_here(demo):
-    """« Aspirer ici » : nettoyage localisé autour du robot."""
-    await demo.service.action("spot")
-    assert commands(demo.sent)[-1] == "app_spot"
-    await refresh(demo)
-    assert demo.service.family() == "spot"
+def zone_around(cell, side_m):
+    x, y = cell_to_mm(cell[0], cell[1])
+    half = side_m * 500
+    return [x - half, y - half, x + half, y + half, 1]
 
 
-async def test_clean_here_leaves_remote_control_first(demo):
-    """En télécommande le robot n'aspire pas : il faut en sortir avant le nettoyage localisé."""
+async def test_clean_here_cleans_a_square_around_the_robot(demo):
+    """« Aspirer ici » : une zone carrée autour du robot, de la taille choisie dans les réglages."""
+    demo.world.robot = (60, 50, 90)
+    await demo.service.action("clean_here")
+    assert demo.sent[-1] == ("app_zoned_clean", [zone_around((60, 50), 1.5)])
+    assert demo.world.sim.status.state == S.zoned_cleaning
+    assert demo.service.family() == "cleaning"
+
+
+async def test_clean_here_uses_the_chosen_size(demo):
+    demo.service.settings.set_spot_size(3)
+    demo.world.robot = (60, 50, 90)
+    await demo.service.action("clean_here")
+    assert demo.sent[-1][1] == [zone_around((60, 50), 3)]
+
+
+async def test_regression_clean_here_after_driving_really_starts(demo):
+    """Bug vu sur le vrai S7 : « Aspirer ici » juste après le pilotage ne faisait rien, sans erreur.
+
+    Le robot annonce encore la télécommande juste après en être sorti et ignore alors les ordres
+    de nettoyage (voir DemoWorld._unless_driving) : il faut attendre qu'il en soit vraiment sorti.
+    """
     await demo.service.rc_start()
-    await demo.service.action("spot")
-    assert commands(demo.sent)[-2:] == ["app_rc_end", "app_spot"]
+    await demo.service.rc_move(0.29, 0, 600)  # le robot a roulé : la carte en cache est périmée
+    where = demo.world.robot
+    await demo.service.action("clean_here")
+    assert commands(demo.sent)[-2:] == ["app_rc_end", "app_zoned_clean"]
+    assert demo.world.sim.status.state == S.zoned_cleaning
+    assert demo.sent[-1][1] == [zone_around(where, 1.5)]  # autour de sa position actuelle
     assert not demo.service.rc_active
+
+
+async def test_clean_here_needs_the_robot_position(demo, monkeypatch):
+    async def no_map():
+        raise RuntimeError("cloud")
+
+    monkeypatch.setattr(demo.service._device.v1_properties.map_content, "refresh", no_map)
+    demo.service._map = None
+    with pytest.raises(RobotError, match="Position du robot inconnue"):
+        await demo.service.action("clean_here")
+
+
+async def test_robot_stuck_in_remote_mode_is_reported(demo):
+    await demo.service.rc_start()
+    demo.world.sim.custom_handlers["app_rc_end"] = lambda params: "ok"  # le robot ne sort pas
+    with pytest.raises(RobotError, match="resté en mode télécommande"):
+        await demo.service.action("clean_here")
+    assert "app_zoned_clean" not in commands(demo.sent)
+
+
+@pytest.mark.parametrize(
+    "action, command, rooms",
+    [("start", "app_start", None), ("clean_rooms", "app_segment_clean", [16]), ("clean_here", "app_zoned_clean", None)],
+)
+async def test_an_ignored_order_is_never_silent(demo, action, command, rooms):
+    """Le robot répond « ok » mais ne part pas : la page doit le dire."""
+    demo.world.sim.custom_handlers[command] = lambda params: "ok"
+    with pytest.raises(RobotError, match=r"n'a pas démarré \(il est : en charge\)"):
+        await demo.service.action(action, rooms=rooms)
+
+
+async def test_clean_zone_drawn_on_the_plan(demo):
+    m = demo.service._map
+    k = m.frame.scale
+    # rectangle de 40 × 30 cellules (2 m × 1,5 m) tracé de bas en haut : l'ordre des coins est indifférent
+    await demo.service.action("clean_zone", zone=[60 * k, 50 * k, 20 * k, 20 * k], repeat=2)
+    (ax, ay), (bx, by) = cell_to_mm(20, 50), cell_to_mm(60, 20)
+    assert demo.sent[-1] == ("app_zoned_clean", [[ax, ay, bx, by, 2]])
+    assert demo.world.sim.status.state == S.zoned_cleaning
+
+
+@pytest.mark.parametrize(
+    "zone, message",
+    [([0, 0, 10, 10], "trop petite"), ([0, 0, 4000, 4000], "trop grande"), ("ici", "invalide")],
+)
+async def test_clean_zone_errors(demo, zone, message):
+    with pytest.raises(RobotError, match=message):
+        await demo.service.action("clean_zone", zone=zone)
+
+
+async def test_clean_zone_needs_the_plan(demo):
+    demo.service._map = None
+    with pytest.raises(RobotError, match="plan n'est pas encore disponible"):
+        await demo.service.action("clean_zone", zone=[0, 0, 100, 100])
+
+
+async def test_vacuum_only_turns_the_water_off_then_starts(demo):
+    await demo.service.action("vacuum_only")
+    assert demo.sent[-2:] == [("set_water_box_custom_mode", [200]), ("app_start", None)]
+    assert demo.world.sim.status.water_box_mode == 200 and demo.world.sim.status.state == S.cleaning
+
+
+async def test_vacuum_only_for_chosen_rooms_with_water_already_off(demo):
+    demo.world.sim.status.water_box_mode = 200
+    await refresh(demo)
+    await demo.service.action("vacuum_only", rooms=[17], repeat=2)
+    assert commands(demo.sent) == ["app_segment_clean"]  # l'eau était déjà coupée
+
+
+async def test_vacuum_only_needs_a_water_off_setting(demo, monkeypatch):
+    st = demo.service._device.v1_properties.status
+    monkeypatch.setattr(type(st), "water_mode_options", property(lambda self: []))
+    with pytest.raises(RobotError, match="couper l'eau"):
+        await demo.service.action("vacuum_only")
 
 
 async def test_clean_rooms_twice_and_clamped(demo):
@@ -235,7 +332,9 @@ async def test_remote_control_cycle(demo):
     assert moves[0] == {"omega": -1.23, "velocity": 0.29, "duration": 600, "seqnum": 1}
     assert moves[1]["velocity"] == -0.29 and moves[1]["seqnum"] == 2
     await demo.service.action("rc_end")
-    assert not demo.service.rc_active and demo.world.sim.status.state == S.idle
+    assert not demo.service.rc_active
+    await refresh(demo)  # le robot met un relevé à quitter la télécommande
+    assert demo.world.sim.status.state == S.idle
 
 
 async def test_remote_start_pauses_a_running_clean(demo):
@@ -268,10 +367,15 @@ async def test_other_actions_leave_remote_control_first(demo, monkeypatch):
     await demo.service.rc_start()
 
     async def failing_end():
+        demo.service.rc_active = False
         raise RobotError("non")
 
     monkeypatch.setattr(demo.service, "rc_end", failing_end)
-    await demo.service.action("start")  # la sortie échoue : on lance quand même
+    with pytest.raises(RobotError, match="resté en mode télécommande"):  # le robot y est toujours
+        await demo.service.action("start")
+    demo.service.rc_active = True
+    demo.world.sim.status.state = S.idle  # déjà sorti tout seul : la sortie ratée ne gêne pas
+    await demo.service.action("start")
     assert commands(demo.sent)[-1] == "app_start"
 
 
@@ -307,7 +411,7 @@ async def test_forgotten_remote_control_switches_off(demo, monkeypatch):
     monkeypatch.setattr(robot, "RC_IDLE_EXIT_S", 0)
     await demo.service.rc_start()
     await refresh(demo)
-    assert not demo.service.rc_active and demo.world.sim.status.state == S.idle
+    assert not demo.service.rc_active and commands(demo.sent)[-1] == "app_rc_end"
 
 
 async def test_forgotten_remote_control_when_robot_does_not_answer(demo, monkeypatch):
@@ -608,3 +712,102 @@ async def test_stop_closes_everything(fast, monkeypatch):
     assert manager.closed
     svc2 = RobotService(user_params=None)
     await svc2.stop()  # jamais connecté : rien à fermer
+
+
+async def test_cleaning_right_after_stopping_the_remote_waits_for_the_robot(demo):
+    """« Arrêter le pilotage » puis « Tout nettoyer » aussitôt : le robot n'a pas encore fini d'en sortir."""
+    await demo.service.rc_start()
+    await demo.service.action("rc_end")  # l'état en cache n'a pas bougé depuis
+    await demo.service.action("start")
+    assert demo.world.sim.status.state == S.cleaning
+
+
+# ------------------------------------------------------------ voix et son
+
+
+async def test_volume_and_voice_are_read_with_the_slow_refresh(demo):
+    snap = demo.service.snapshot()
+    assert snap["voice"] == {"current": 3, "volume": 70, "install": None}
+    assert snap["settings"]["spot_size"] == 1.5
+
+
+async def test_sound_errors_are_only_logged(demo, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    demo.world.sim.custom_handlers["get_current_sound"] = lambda params: [{"sid_in_use": "?"}]
+    await refresh(demo, slow=True)
+    assert demo.service.current_voice is None
+    demo.world.sim.custom_handlers["get_sound_volume"] = lambda params: (_ for _ in ()).throw(ValueError("non"))
+    await refresh(demo, slow=True)
+    assert "Voix et volume indisponibles" in caplog.text
+
+
+async def test_set_volume_plays_a_sound(demo):
+    await demo.service.set_volume(130)
+    assert demo.sent[-2:] == [("change_sound_volume", [100]), ("test_sound_volume", None)]
+    assert demo.service.snapshot()["voice"]["volume"] == 100 and demo.world.sounds_played == 1
+
+
+async def test_voices_list(demo):
+    voices = await demo.service.voices()
+    assert voices[1] == {"id": 5, "title": "Français", "lang": "fr"}
+
+
+async def test_voices_list_unavailable(demo):
+    class Down:
+        async def voices(self, model):
+            raise voice.VoiceError("Liste des voix Roborock injoignable")
+
+    demo.service._voices = Down()
+    with pytest.raises(RobotError, match="injoignable"):
+        await demo.service.voices()
+    with pytest.raises(RobotError, match="injoignable"):
+        await demo.service.install_voice(5)
+
+
+async def test_install_voice_follows_the_robot_progress(demo, monkeypatch):
+    monkeypatch.setattr(robot, "STATUS_ACTIVE_S", 3)
+    monkeypatch.setattr(robot, "STATUS_IDLE_S", 10)
+    await demo.service.install_voice(5)
+    params = demo.sent[-1][1]
+    assert demo.sent[-1][0] == "dnld_install_sound" and params["sid"] == 5 and params["url"].endswith("/fr.pkg")
+    job = demo.service.snapshot()["voice"]["install"]
+    assert job == {"id": 5, "title": "Français", "state": "installing", "progress": 0}
+    assert demo.service._next_delay() == 3  # relevés rapprochés pendant l'installation
+    with pytest.raises(RobotError, match="déjà en cours"):
+        await demo.service.install_voice(7)
+    await refresh(demo)
+    assert demo.service.voice_install["progress"] == 50
+    await refresh(demo)
+    assert demo.service.voice_install["state"] == "done" and demo.service.current_voice == 5
+    assert demo.service._next_delay() == 10
+    await refresh(demo)  # terminé : plus rien à suivre
+    assert commands(demo.sent).count("get_sound_progress") == 2
+    await demo.service.install_voice(3)  # une autre installation est de nouveau possible
+
+
+async def test_install_voice_unknown(demo):
+    with pytest.raises(RobotError, match="pas dans la liste"):
+        await demo.service.install_voice(99)
+
+
+@pytest.mark.parametrize("answer", [[{"state": 4, "progress": 20, "error": 2}], [{"state": 1, "error": 3}]])
+async def test_install_voice_failure(demo, answer):
+    await demo.service.install_voice(5)
+    demo.world.sim.custom_handlers["get_sound_progress"] = lambda params: answer
+    await refresh(demo)
+    job = demo.service.voice_install
+    assert job["state"] == "failed" and "pas pu installer" in job["message"]
+    assert demo.service.current_voice == 3
+
+
+async def test_install_voice_gives_up_after_a_while(demo, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    await demo.service.install_voice(5)
+    demo.world.sim.custom_handlers["get_sound_progress"] = lambda params: (_ for _ in ()).throw(ValueError("perdu"))
+    await refresh(demo)
+    assert demo.service.voice_install["state"] == "installing"
+    assert "Progression de la voix indisponible" in caplog.text
+    demo.service._voice_deadline = 0
+    await refresh(demo)
+    assert demo.service.voice_install["state"] == "failed"
+    assert "pas fini" in demo.service.voice_install["message"]

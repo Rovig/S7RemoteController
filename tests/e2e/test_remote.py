@@ -1,5 +1,7 @@
 """Télécommande depuis la page : joystick tactile, clavier, et toutes les façons d'en sortir."""
 
+import asyncio
+
 import pytest
 from e2e_helpers import poll_now
 from helpers import wait_for
@@ -70,24 +72,33 @@ async def test_clean_here_after_driving(live, open_page):
     """En télécommande le robot n'aspire pas : on le conduit, puis « Aspirer ici »."""
     page = await open_page(live.url)
     await start_driving(page, live)
-    await page.locator("#drive").get_by_role("button", name="Aspirer ici").click()
-    await expect(page.locator("#toast")).to_have_text("Nettoyage localisé lancé")
+    await expect(page.locator("#overlay rect.spot-zone")).to_have_count(1)  # ce qui sera nettoyé
+    spot = page.locator("#drive-spot")
+    await expect(spot).to_have_text("Aspirer ici (1,5 m)")
+    await spot.click()
+    await expect(page.locator("#toast")).to_have_text("Le robot aspire autour de lui")
     await expect(page.locator("#drive")).to_be_hidden()
-    assert await wait_for(lambda: [c for c, _ in live.sent][-2:] == ["app_rc_end", "app_spot"])
+    assert [c for c, _ in live.sent][-2:] == ["app_rc_end", "app_zoned_clean"]
     await expect(page.locator("#state-label")).to_have_text("Nettoyage")
-    await expect(page.locator("#live")).to_have_text("Nettoyage localisé depuis 0 min")
-    await expect(page.locator("#primary")).to_have_text("Arrêter")  # pas de pause : la reprise serait ambiguë
-    await expect(page.locator("#secondary button")).to_have_text(["Rentrer à la base", "Faire sonner", "Télécommander"])
-    while live.world.route:  # le nettoyage localisé se termine…
-        live.world.step()
-    live.world.step()
+    await expect(page.locator("#overlay rect.spot-zone")).to_have_count(0)
+    await expect(page.locator("#primary")).to_have_text("Mettre en pause")
+    live.world.sim.status.state = S.idle  # arrêté hors de sa base
     await poll_now(page)
-    await expect(page.locator("#state-label")).to_have_text("En attente")  # … et le robot reste sur place
-    await page.get_by_role("button", name="Aspirer ici").click()  # encore une fois, sans repasser par la télécommande
-    await expect(page.locator("#primary")).to_have_text("Arrêter")
-    await page.locator("#primary").click()
-    await expect(page.locator("#toast")).to_have_text("Nettoyage arrêté")
-    assert [c for c, _ in live.sent][-2:] == ["app_spot", "app_stop"]
+    await page.get_by_role("button", name="Aspirer ici").click()  # sans repasser par la télécommande
+    await expect(page.locator("#toast")).to_have_text("Le robot aspire autour de lui")
+    assert [c for c, _ in live.sent][-1] == "app_zoned_clean"
+
+
+async def test_clean_here_from_the_secondary_buttons_while_driving_elsewhere(live, open_page, browser):
+    """Quelqu'un pilote depuis un autre écran : ici, « Aspirer ici » reste proposé."""
+    other = await open_page(live.url)
+    await start_driving(other, live)
+    page = await open_page(live.url)
+    await expect(page.locator("#secondary button")).to_have_text(
+        ["Télécommander depuis cet écran", "Aspirer ici", "Rentrer à la base", "Faire sonner"]
+    )
+    await page.get_by_role("button", name="Aspirer ici").click()
+    await expect(page.locator("#toast")).to_have_text("Le robot aspire autour de lui")
 
 
 async def test_finger_landing_on_the_centre_then_sliding(live, open_page):
@@ -229,3 +240,27 @@ async def test_opening_scrolls_to_the_plan_with_reduced_motion(live, open_page):
     await start_driving(page, live)
     top = await page.evaluate("document.querySelector('#stage').getBoundingClientRect().top")
     assert abs(top) < 5  # le plan est en haut, au-dessus du joystick
+
+
+async def test_key_pressed_while_the_stop_is_being_sent(live, open_page):
+    """Régression (test instable) : une touche enfoncée pendant l'envoi de l'arrêt était ignorée,
+    la boucle d'envoi se terminait juste après l'arrêt sans relire le clavier."""
+    page = await open_page(live.url, desktop=True)
+    await start_driving(page, live)
+    await page.keyboard.down("z")
+    assert await wait_for(lambda: any(m["velocity"] > 0 for m in moves(live)))
+    held = asyncio.Event()
+
+    async def slow_stop(route):
+        if route.request.post_data_json["forward"] == 0:
+            held.set()
+            await asyncio.sleep(0.4)  # l'arrêt met du temps à partir
+        await route.continue_()
+
+    await page.route("**/api/rc/move", slow_stop)
+    await page.keyboard.up("z")
+    await held.wait()
+    count = len(moves(live))
+    await page.keyboard.down("ArrowDown")  # pendant que l'arrêt est en route
+    assert await wait_for(lambda: any(m["velocity"] < 0 for m in moves(live, count)))
+    await page.keyboard.up("ArrowDown")

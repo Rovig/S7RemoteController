@@ -22,6 +22,8 @@ from roborock.data.v1.v1_code_mappings import RoborockErrorCode, RoborockInClean
 from roborock.testing.cloud import DEFAULT_USER_DATA
 from roborock.testing.v1_simulator import DEFAULT_STATUS, V1VacuumSimulator
 
+from .voice import Voice
+
 CELL_MM = 50
 LEFT = 400  # décalage de l'image en cellules (comme sur un vrai robot)
 TOP = 400
@@ -119,6 +121,10 @@ def cell_to_mm(x: float, y: float) -> tuple[int, int]:
     return int((LEFT + x) * CELL_MM), int((TOP + (H - 1 - y)) * CELL_MM)
 
 
+def mm_to_cell(x: float, y: float) -> tuple[float, float]:
+    return x / CELL_MM - LEFT, H - 1 - (y / CELL_MM - TOP)
+
+
 def _block(block_type: int, payload: bytes, extra_header: bytes = b"") -> bytes:
     return struct.pack("<HHI", block_type, 8 + len(extra_header), len(payload)) + extra_header + payload
 
@@ -143,7 +149,20 @@ def _route(rooms: list[int]) -> list[tuple[float, float]]:
     return _zigzag([rect for room in rooms for rect in _ROOM_RECTS.get(room, [])])
 
 
-SPOT_HALF = 15  # nettoyage localisé : un carré d'environ 1,5 m de côté autour du robot
+def _voice(sid: int, title: str, lang: str) -> Voice:
+    url = f"https://eu-app.roborock.com/app/tanoss/voice-pkg/package/{lang}.pkg"
+    return Voice(
+        id=sid,
+        title=title,
+        lang=lang,
+        url=url,
+        md5=hashlib.md5(lang.encode(), usedforsecurity=False).hexdigest(),
+        version=1,
+    )
+
+
+DEMO_VOICES = [_voice(3, "English", "en"), _voice(5, "Français", "fr"), _voice(7, "Deutsch", "de")]
+DEMO_VOICE_STEP = 50  # progression de l'installation à chaque relevé
 
 
 def _zigzag(rects: list[tuple[float, float, float, float]]) -> list[tuple[float, float]]:
@@ -169,9 +188,16 @@ class _DemoSimulator(V1VacuumSimulator):
     @property
     def in_cleaning(self) -> RoborockInCleaning:
         state = self.status.state
-        if state in (RoborockStateCode.cleaning, RoborockStateCode.segment_cleaning, RoborockStateCode.paused):
+        if state in (
+            RoborockStateCode.cleaning,
+            RoborockStateCode.segment_cleaning,
+            RoborockStateCode.zoned_cleaning,
+            RoborockStateCode.paused,
+        ):
             if self.mode == "segment":
                 return RoborockInCleaning.segment_clean_not_complete
+            if self.mode == "zone":
+                return RoborockInCleaning.zone_clean_not_complete
             return RoborockInCleaning.global_clean_not_complete
         return RoborockInCleaning.complete
 
@@ -186,19 +212,32 @@ class DemoWorld:
         self.route: list[tuple[float, float]] = []
         self.target_rooms: list[int] = []
         self.rc_log: list[dict] = []
+        self.zones: list[list[int]] = []
+        self.volume = 70
+        self.voice = 3
+        self.sound_progress = {"sid_in_progress": 0, "progress": 0, "state": 0, "error": 0}
+        self.sounds_played = 0
+        self._rc_leaving = False
         self._task: asyncio.Task | None = None
         handlers = {
+            "get_status": self._status,
             "get_map_v1": lambda params: build_map(self.robot, self.path),
             "get_room_mapping": lambda params: [[rid, str(1000 + rid), 14] for rid in ROOMS],
-            "app_start": self._start_all,
-            "app_segment_clean": self._start_rooms,
+            "app_start": self._unless_driving(self._start_all),
+            "app_segment_clean": self._unless_driving(self._start_rooms),
             "resume_segment_clean": self._resume,
             "resume_zoned_clean": self._resume,
             "app_pause": self._pause,
             "app_stop": self._stop,
             "app_charge": self._go_home,
             "find_me": lambda params: "ok",
-            "app_spot": self._spot,
+            "app_zoned_clean": self._unless_driving(self._zones),
+            "get_sound_volume": lambda params: [self.volume],
+            "change_sound_volume": self._set_volume,
+            "test_sound_volume": self._play,
+            "get_current_sound": lambda params: [{"sid_in_use": self.voice, "sid_version": 1}],
+            "dnld_install_sound": self._install_sound,
+            "get_sound_progress": self._sound_progress,
             "app_rc_start": self._rc_start,
             "app_rc_move": self._rc_move,
             "app_rc_stop": lambda params: "ok",
@@ -207,6 +246,24 @@ class DemoWorld:
         sim.custom_handlers.update(handlers)
 
     # --- commandes -------------------------------------------------------
+    def _status(self, params) -> list:
+        """Comme le vrai S7 : il annonce encore la télécommande juste après en être sorti."""
+        out = [self.sim.get_status_dict()]
+        if self._rc_leaving:
+            self._rc_leaving = False
+            self.sim.status.state = RoborockStateCode.idle
+        return out
+
+    def _unless_driving(self, handler):
+        """En télécommande, un ordre de nettoyage est accepté (« ok ») mais sans effet."""
+
+        def run(params):
+            if self.sim.status.state == RoborockStateCode.remote_control_active:
+                return "ok"
+            return handler(params)
+
+        return run
+
     def _begin(self, rooms: list[int], state: RoborockStateCode) -> str:
         self.target_rooms = rooms
         self.sim.mode = "segment" if state == RoborockStateCode.segment_cleaning else "global"
@@ -234,9 +291,44 @@ class DemoWorld:
             rooms = list(first.get("segments", [])) if isinstance(first, dict) else [int(p) for p in params]
         return self._begin(rooms or list(ROOMS), RoborockStateCode.segment_cleaning)
 
+    def _zones(self, params) -> str:
+        """app_zoned_clean : [[x0, y0, x1, y1, passages], …] en millimètres."""
+        rects = []
+        for x0, y0, x1, y1, _repeat in params:
+            (ax, ay), (bx, by) = mm_to_cell(x0, y0), mm_to_cell(x1, y1)
+            rects.append((max(min(ax, bx), 0), max(min(ay, by), 0), min(max(ax, bx), W), min(max(ay, by), H)))
+        self.zones = [list(p) for p in params]
+        self.sim.mode = "zone"
+        return self._new_task(_zigzag(rects), RoborockStateCode.zoned_cleaning)
+
     def _resume(self, params) -> str:
-        self.sim.status.state = RoborockStateCode.segment_cleaning
+        zone = self.sim.mode == "zone"
+        self.sim.status.state = RoborockStateCode.zoned_cleaning if zone else RoborockStateCode.segment_cleaning
         return "ok"
+
+    # --- voix et son -----------------------------------------------------
+    def _set_volume(self, params) -> str:
+        self.volume = int(params[0])
+        return "ok"
+
+    def _play(self, params) -> str:
+        self.sounds_played += 1
+        return "ok"
+
+    def _install_sound(self, params) -> str:
+        if not isinstance(params, dict) or not {"sid", "url", "md5", "sver"} <= params.keys():
+            raise ValueError("invalid params")
+        self.sound_progress = {"sid_in_progress": params["sid"], "progress": 0, "state": 1, "error": 0}
+        return "ok"
+
+    def _sound_progress(self, params) -> list:
+        prog = self.sound_progress
+        if prog["state"] == 1:
+            prog["progress"] = min(100, prog["progress"] + DEMO_VOICE_STEP)
+            if prog["progress"] == 100:
+                prog["state"] = 3
+                self.voice = prog["sid_in_progress"]
+        return [dict(prog)]
 
     def _pause(self, params) -> str:
         self.sim.status.state = RoborockStateCode.paused
@@ -252,20 +344,16 @@ class DemoWorld:
         self.route = []
         return "ok"
 
-    def _spot(self, params) -> str:
-        x, y, _ = self.robot
-        route = _zigzag([(x - SPOT_HALF, y - SPOT_HALF, x + SPOT_HALF, y + SPOT_HALF)])
-        return self._new_task(route, RoborockStateCode.spot_cleaning)
-
     # --- télécommande -------------------------------------------------
     def _rc_start(self, params) -> str:
         self.route = []
+        self._rc_leaving = False
         self.sim.status.state = RoborockStateCode.remote_control_active
         return "ok"
 
     def _rc_end(self, params) -> str:
         if self.sim.status.state == RoborockStateCode.remote_control_active:
-            self.sim.status.state = RoborockStateCode.idle
+            self._rc_leaving = True  # le robot quitte la télécommande, pas instantanément
         return "ok"
 
     def _rc_move(self, params) -> str:
@@ -303,7 +391,7 @@ class DemoWorld:
         if st.state in (
             RoborockStateCode.cleaning,
             RoborockStateCode.segment_cleaning,
-            RoborockStateCode.spot_cleaning,
+            RoborockStateCode.zoned_cleaning,
         ):
             self._step_cleaning(st)
         elif st.state == RoborockStateCode.returning_home:
@@ -312,9 +400,8 @@ class DemoWorld:
             st.battery = min(100, (st.battery or 0) + 1)
 
     def _step_cleaning(self, st) -> None:
-        if not self.route:  # fini : retour à la base, sauf le nettoyage localisé qui s'arrête sur place
-            spot = st.state == RoborockStateCode.spot_cleaning
-            st.state = RoborockStateCode.idle if spot else RoborockStateCode.returning_home
+        if not self.route:  # fini : retour à la base
+            st.state = RoborockStateCode.returning_home
             return
         for x, y in self.route[:4]:
             angle = 0 if not self.path or x >= self.path[-1][0] else 180

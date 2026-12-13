@@ -230,7 +230,7 @@ async def test_full_clean_pause_resume_stop(live, open_page):
     await expect(page.locator("#toast")).to_have_text("Nettoyage arrêté")
     await expect(page.locator("#state-label")).to_have_text("En attente")
     await expect(page.locator("#secondary button")).to_have_text(
-        ["Rentrer à la base", "Aspirer ici", "Faire sonner", "Télécommander"]
+        ["Tout aspirer sans eau", "Rentrer à la base", "Aspirer ici", "Faire sonner", "Télécommander"]
     )
 
 
@@ -314,7 +314,9 @@ async def test_maintenance_levels(live, open_page):
 
 async def test_docked_robot_does_not_offer_clean_here(live, open_page):
     page = await open_page(live.url)
-    await expect(page.locator("#secondary button")).to_have_text(["Faire sonner", "Télécommander"])
+    await expect(page.locator("#secondary button")).to_have_text(
+        ["Tout aspirer sans eau", "Faire sonner", "Télécommander"]
+    )
 
 
 async def test_gamepad_panel(live, open_page):
@@ -421,3 +423,166 @@ async def test_desktop_layout(live, open_page):
     await expect(page.locator("#primary")).to_have_text("Nettoyer Chambre parentale")
     await page.set_viewport_size({"width": 1000, "height": 860})  # redimensionnement : étiquettes recalculées
     await expect(page.locator("#overlay text.room-label")).to_have_count(len(ROOMS))
+
+
+# ------------------------------------------------------------ zones, aspiration seule, voix
+
+
+async def drag(page, start, end):
+    await page.mouse.move(*start)
+    await page.mouse.down()
+    await page.mouse.move(*end, steps=6)
+    await page.mouse.up()
+
+
+async def test_draw_a_zone_and_clean_it(live, open_page):
+    page = await open_page(live.url)
+    await expect(page.locator(".room-chip")).to_have_count(len(ROOMS))
+    await tap_room(page, 17)  # une pièce choisie avant : la zone la remplace
+    await page.locator("#zone-btn").click()
+    await expect(page.locator("#zone-btn")).to_have_attribute("aria-pressed", "true")
+    await expect(page.locator(".room-chip[aria-pressed=true]")).to_have_count(0)
+    await expect(page.locator("#hint")).to_have_text("Glissez sur le plan pour tracer la zone à nettoyer.")
+    (x0, y0), (x1, y1) = await room_point(page, 16), await room_point(page, 20)
+    await drag(page, (x0, y0), (x1, y1))
+    await expect(page.locator("#overlay rect.zone-rect")).to_have_count(1)
+    await expect(page.locator("#hint")).to_contain_text("Glissez à nouveau pour la retracer.")
+    await expect(page.locator(".room-chip[aria-pressed=true]")).to_have_count(0)  # tracer n'est pas choisir
+    await expect(page.locator("#primary")).to_have_text("Nettoyer la zone")
+    await expect(page.locator("#secondary button").first).to_have_text("Effacer la zone")
+    await page.locator("#primary").click()
+    await expect(page.locator("#toast")).to_have_text("Nettoyage de la zone lancé")
+    assert sent(live)[-1] == "app_zoned_clean"
+    await expect(page.locator("#zone-btn")).to_have_attribute("aria-pressed", "false")
+    await expect(page.locator("#overlay rect.zone-rect")).to_have_count(0)
+    await expect(page.locator("#state-label")).to_have_text("Nettoyage")
+    ax, ay, bx, by, repeat = live.sent[-1][1][0]
+    assert ax < bx and ay < by and repeat == 1
+
+
+async def test_zone_too_small_erased_or_replaced(live, open_page):
+    page = await open_page(live.url)
+    await expect(page.locator(".room-chip")).to_have_count(len(ROOMS))
+    await page.locator("#zone-btn").click()
+    await tap_room(page, 16)  # un simple toucher : pas de zone
+    await expect(page.locator("#hint")).to_have_text("Zone trop petite : tracez au moins 50 cm de côté.")
+    (x0, y0), (x1, y1) = await room_point(page, 18), await room_point(page, 19)
+    await drag(page, (x0, y0), (x1, y1 + 40))
+    await page.get_by_role("button", name="Effacer la zone").click()
+    await expect(page.locator("#zone-btn")).to_have_attribute("aria-pressed", "false")
+    await expect(page.locator("#primary")).to_have_text("Tout nettoyer")
+    await page.locator("#zone-btn").click()
+    await page.locator("#zone-btn").click()  # second appui : on sort du mode zone
+    await expect(page.locator("#zone-btn")).to_have_attribute("aria-pressed", "false")
+    await page.locator("#zone-btn").click()
+    await page.locator(".room-chip[data-room='21']").click()  # choisir une pièce quitte le mode zone
+    await expect(page.locator("#zone-btn")).to_have_attribute("aria-pressed", "false")
+    await expect(page.locator("#primary")).to_have_text("Nettoyer Salle de bain")
+
+
+async def test_zone_instead_of_the_running_clean(live, open_page):
+    page = await open_page(live.url)
+    await page.locator("#primary").click()
+    await expect(page.locator("#primary")).to_have_text("Mettre en pause")
+    await page.locator("#zone-btn").click()
+    (x0, y0), (x1, y1) = await room_point(page, 18), await room_point(page, 19)
+    await drag(page, (x0, y0), (x1, y1 + 40))
+    await expect(page.locator("#secondary .instead")).to_have_text("Nettoyer plutôt la zone")
+    await page.locator("#secondary .instead").click()
+    await expect(page.locator("#toast")).to_have_text("Nettoyage de la zone lancé")
+    assert sent(live)[-1] == "app_zoned_clean"
+
+
+async def test_vacuum_only(live, open_page):
+    """« Aspirer sans eau » : coupe l'eau de la serpillière, puis lance le nettoyage."""
+    page = await open_page(live.url)
+    await page.get_by_role("button", name="Tout aspirer sans eau").click()
+    await expect(page.locator("#toast")).to_have_text("Nettoyage lancé sans eau. Le débit d'eau reste sur Arrêt.")
+    assert live.sent[-2:] == [("set_water_box_custom_mode", [200]), ("app_start", None)]
+    await expect(page.locator("[data-kind=water] [aria-pressed=true]")).to_have_text("Arrêt")
+    live.world.sim.status.state = S.charging  # de retour sur sa base
+    await poll_now(page)
+    await expect(page.locator("#state-label")).to_have_text("En charge")
+    await expect(page.get_by_role("button", name="Tout aspirer sans eau")).to_have_count(0)  # eau déjà coupée
+    live.world.sim.status.water_box_mode = 202
+    await poll_now(page)
+    await page.locator(".room-chip[data-room='17']").click()
+    await page.get_by_role("button", name="Aspirer Cuisine sans eau").click()
+    await expect(page.locator("#toast")).to_have_text("Nettoyage lancé sans eau. Le débit d'eau reste sur Arrêt.")
+    assert sent(live)[-1] == "set_water_box_custom_mode" and live.world.target_rooms == [17]
+    await expect(page.locator(".room-chip[aria-pressed=true]")).to_have_count(0)
+
+
+async def test_clean_here_size(live, open_page):
+    page = await open_page(live.url)
+    await expect(page.locator("#spot-size [aria-pressed=true]")).to_have_text("1,5 m")
+    await page.locator("#spot-size button", has_text="3 m").click()
+    await expect(page.locator("#toast")).to_have_text("« Aspirer ici » : 3 m de côté")
+    await expect(page.locator("#spot-size [aria-pressed=true]")).to_have_text("3 m")
+    assert live.service.settings.spot_size_m == 3
+    await page.route("**/api/setting", lambda route: route.fulfill(status=400, json={"error": "Valeur invalide"}))
+    await page.locator("#spot-size button", has_text="1 m").click()
+    await expect(page.locator("#toast")).to_have_text("Valeur invalide")
+    await expect(page.locator("#spot-size [aria-pressed=true]")).to_have_text("3 m")
+
+
+async def test_spot_clean_started_on_the_robot_itself(live, open_page):
+    """Le bouton du S7 lance un nettoyage localisé : pas de pause, sa reprise serait ambiguë."""
+    page = await open_page(live.url)
+    await patch_state(page, 'd.status.family = "spot"; d.status.state = "spot_cleaning"; d.status.label = "Nettoyage"')
+    await expect(page.locator("#live")).to_have_text("Nettoyage localisé depuis 20 min")
+    await expect(page.locator("#primary")).to_have_text("Arrêter")
+    await expect(page.locator("#secondary button")).to_have_text(["Rentrer à la base", "Faire sonner", "Télécommander"])
+
+
+async def test_volume(live, open_page):
+    page = await open_page(live.url)
+    await expect(page.locator("#volume-out")).to_have_text("70 %")
+    await page.locator("#volume").fill("40")
+    await expect(page.locator("#toast")).to_have_text("Volume réglé à 40 %")
+    assert live.world.volume == 40 and live.world.sounds_played == 1
+    await page.route("**/api/volume", lambda route: route.fulfill(status=409, json={"error": "Robot occupé"}))
+    await page.locator("#volume").fill("60")
+    await expect(page.locator("#toast")).to_have_text("Robot occupé")
+
+
+async def test_change_the_robot_voice(live, open_page):
+    page = await open_page(live.url)
+    select, apply, note = page.locator("#voice-select"), page.locator("#voice-apply"), page.locator("#voice-note")
+    await expect(select.locator("option")).to_have_text(["English (actuelle)", "Français", "Deutsch"])
+    await expect(apply).to_be_disabled()  # c'est déjà la voix du robot
+    await expect(note).to_have_text("Voix proposées par Roborock. Le robot télécharge celle que vous choisissez.")
+    await select.select_option(label="Deutsch")
+    await expect(apply).to_be_enabled()
+    await apply.click()
+    await expect(page.locator("#toast")).to_have_text("Installation de la voix lancée")
+    await expect(note).to_have_text("Voix « Deutsch » installée.")
+    await expect(select.locator("option")).to_have_text(["English", "Français", "Deutsch (actuelle)"])
+    assert live.world.voice == 7
+    await patch_state(page, 'd.voice.install = {id: 5, title: "Français", state: "installing", progress: 50}')
+    await expect(note).to_have_text("Installation de « Français » : 50 %")
+    await expect(select).to_be_disabled()
+    await patch_state(
+        page, 'd.voice.install = {id: 5, title: "Français", state: "failed", message: "Échec (erreur 2)."}'
+    )
+    await expect(note).to_have_text("Échec (erreur 2).")
+    await expect(note).to_have_attribute("data-tone", "error")
+    await page.route("**/api/voice", lambda route: route.fulfill(status=409, json={"error": "Robot occupé"}))
+    await select.select_option(label="Français")
+    await apply.click()
+    await expect(page.locator("#toast")).to_have_text("Robot occupé")
+
+
+async def test_voice_list_unavailable_then_retry(live, open_page, browser):
+    context = await browser.new_context(viewport={"width": 390, "height": 844})
+    await context.route(
+        "**/api/voices", lambda route: route.fulfill(status=502, json={"error": "Liste des voix Roborock injoignable."})
+    )
+    page = await open_page(live.url, context=context)
+    await expect(page.locator("#voice-note")).to_have_text("Liste des voix Roborock injoignable.")
+    await expect(page.locator("#voice-apply")).to_have_text("Réessayer")
+    await expect(page.locator("#voice-select")).to_be_disabled()
+    await context.unroute("**/api/voices")
+    await page.locator("#voice-apply").click()
+    await expect(page.locator("#voice-select option")).to_have_count(3)
+    await expect(page.locator("#voice-apply")).to_have_text("Installer")

@@ -147,12 +147,72 @@ def test_remote_move_requires_remote_mode(world):
         call(world, "app_rc_move", [{"velocity": 0.1}])
 
 
-def test_remote_end(world):
+def test_remote_end_takes_one_status_read(world):
+    """Comme le vrai S7 : juste après app_rc_end, il annonce encore la télécommande."""
     call(world, "app_rc_end")  # sans effet hors télécommande
-    assert world.sim.status.state == S.charging
+    assert call(world, "get_status")[0]["state"] == S.charging
     call(world, "app_rc_start")
     call(world, "app_rc_end")
-    assert world.sim.status.state == S.idle
+    assert call(world, "get_status")[0]["state"] == S.remote_control_active
+    assert call(world, "get_status")[0]["state"] == S.idle
+
+
+@pytest.mark.parametrize("command", ["app_start", "app_segment_clean", "app_zoned_clean"])
+def test_cleaning_orders_are_ignored_while_driving(world, command):
+    """Ce que faisait le vrai S7 avec « Aspirer ici » juste après le pilotage : « ok », puis rien."""
+    call(world, "app_rc_start")
+    assert call(world, command, [[0, 0, 1, 1, 1]]) == "ok"
+    assert world.sim.status.state == S.remote_control_active and not world.route
+
+
+def test_mm_to_cell_is_the_inverse_of_cell_to_mm(world):
+    assert demo.mm_to_cell(*demo.cell_to_mm(37, 81)) == (37, 81)
+
+
+def test_zoned_clean_covers_the_zone_then_returns_home(world):
+    (ax, ay), (bx, by) = demo.cell_to_mm(20, 20), demo.cell_to_mm(60, 50)
+    call(world, "app_zoned_clean", [[ax, by, bx, ay, 1]])
+    st = world.sim.status
+    assert st.state == S.zoned_cleaning and world.zones == [[ax, by, bx, ay, 1]]
+    assert world.route and all(20 <= x <= 60 and 20 <= y <= 50 for x, y in world.route)
+    call(world, "app_pause")
+    assert world.sim.in_cleaning.name == "zone_clean_not_complete"
+    call(world, "resume_zoned_clean")
+    assert st.state == S.zoned_cleaning
+    while world.route:
+        world.step()
+    world.step()
+    assert st.state == S.returning_home  # comme le vrai robot après une zone
+
+
+def test_zone_outside_the_apartment_is_clamped(world):
+    (ax, ay), (bx, by) = demo.cell_to_mm(-50, -50), demo.cell_to_mm(10, 10)
+    call(world, "app_zoned_clean", [[ax, by, bx, ay, 1]])
+    assert all(x >= 0 and y >= 0 for x, y in world.route)
+
+
+def test_volume_and_test_sound(world):
+    assert call(world, "get_sound_volume") == [70]
+    call(world, "change_sound_volume", [40])
+    call(world, "test_sound_volume")
+    assert call(world, "get_sound_volume") == [40] and world.sounds_played == 1
+
+
+def test_voice_install_progresses_then_switches_voice(world):
+    assert call(world, "get_current_sound") == [{"sid_in_use": 3, "sid_version": 1}]
+    assert call(world, "get_sound_progress")[0]["state"] == 0  # rien en cours
+    voice = demo.DEMO_VOICES[1]
+    call(world, "dnld_install_sound", voice.install_params())
+    assert call(world, "get_sound_progress")[0] == {"sid_in_progress": 5, "progress": 50, "state": 1, "error": 0}
+    assert call(world, "get_sound_progress")[0]["state"] == 3
+    assert call(world, "get_current_sound")[0]["sid_in_use"] == 5
+
+
+def test_voice_install_needs_every_param(world):
+    with pytest.raises(ValueError):
+        call(world, "dnld_install_sound", {"sid": 5})
+    with pytest.raises(ValueError):
+        call(world, "dnld_install_sound", [5])
 
 
 async def test_web_api_stub():
@@ -180,14 +240,9 @@ async def test_start_and_stop_loop(world, monkeypatch):
     world2.stop()  # jamais démarré : sans effet
 
 
-def test_spot_clean_covers_a_square_around_the_robot_then_stops_there(world):
-    x0, y0 = 60 + demo.M, 40 + demo.M  # milieu du salon
-    world.robot = (x0, y0, 90)
-    call(world, "app_spot")
-    assert world.sim.status.state == S.spot_cleaning
-    assert world.route and all(abs(x - x0) <= 15 and abs(y - y0) <= 15 for x, y in world.route)  # ≈ 1,5 m
-    while world.route:
-        world.step()
-    world.step()
-    assert world.sim.status.state == S.idle  # s'arrête sur place, ne rentre pas à la base
-    assert abs(world.robot[0] - x0) <= 15 and abs(world.robot[1] - y0) <= 15
+def test_driving_again_right_after_stopping_stays_in_remote_mode(world):
+    call(world, "app_rc_start")
+    call(world, "app_rc_end")
+    call(world, "app_rc_start")  # reprise du pilotage avant que le robot ait fini de sortir
+    call(world, "get_status")
+    assert world.sim.status.state == S.remote_control_active

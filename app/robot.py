@@ -18,8 +18,9 @@ from roborock.devices.device import RoborockDevice
 from roborock.devices.device_manager import DeviceManager, UserParams, create_device_manager
 from roborock.roborock_typing import RoborockCommand
 
-from . import labels
+from . import labels, voice, zones
 from .maprender import MapRenderer, RenderedMap
+from .settings import Settings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,7 +35,11 @@ SLOW_REFRESH_S = 1800  # pièces et consommables
 STATUS_RETRY_S = 15  # robot injoignable : on réessaie moins souvent
 CONNECT_RETRY_S = 5  # premier délai avant de retenter la connexion au cloud (doublé à chaque échec)
 RC_PAUSE_WAIT_S = 1.0  # laisse le robot se mettre en pause avant la télécommande
-RC_END_WAIT_S = 0.5  # laisse le robot quitter la télécommande avant une autre commande
+RC_EXIT_TIMEOUT_S = 6  # le S7 met un moment à quitter la télécommande ; avant, il ignore les ordres
+START_CONFIRM_S = 10  # délai pour constater qu'un nettoyage a vraiment démarré
+CONFIRM_POLL_S = 0.5
+VOICE_INSTALL_TIMEOUT_S = 300
+MAX_REPEAT = 3
 STOP_TIMEOUT_S = 5  # arrêt du service : délai maximal laissé à la boucle pour se terminer
 
 
@@ -73,11 +78,19 @@ class RobotService:
         cache: Any = None,
         robot_name: str | None = None,
         demo: bool = False,
+        settings: Settings | None = None,
+        voices: Any = None,
     ) -> None:
         self._user_params = user_params
         self._cache = cache
         self._robot_name = robot_name
         self.demo = demo
+        self.settings = settings or Settings()
+        self._voices = voices or voice.StaticCatalog([])
+        self.volume: int | None = None
+        self.current_voice: int | None = None
+        self.voice_install: dict[str, Any] | None = None  # installation de voix en cours ou terminée
+        self._voice_deadline = 0.0
         self._manager: DeviceManager | None = None
         self._device: RoborockDevice | None = None
         self._renderer = MapRenderer()
@@ -171,6 +184,7 @@ class RobotService:
         if not self.online:
             return
         await self._check_remote()
+        await self._follow_voice_install()
         if now >= self._next_slow:
             await self._refresh_slow(props)
             await self._flush_cache()
@@ -229,6 +243,17 @@ class RobotService:
                 self._map_raw = None  # force le re-rendu avec les bons noms
         except Exception as err:  # noqa: BLE001
             _LOGGER.info("Liste des pièces indisponible : %s", err)
+        await self._refresh_sound(props)
+
+    async def _refresh_sound(self, props) -> None:
+        """Volume et voix en service : ils ne changent que par une commande, d'ici ou de l'application."""
+        try:
+            self.volume = voice.first_int(await props.command.send(RoborockCommand.GET_SOUND_VOLUME))
+            current = voice.first_dict(await props.command.send(RoborockCommand.GET_CURRENT_SOUND))
+            sid = current.get("sid_in_use")
+            self.current_voice = sid if isinstance(sid, int) else None
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.info("Voix et volume indisponibles : %s", err)
 
     async def _refresh_map(self, props) -> None:
         try:
@@ -261,8 +286,10 @@ class RobotService:
 
     def _is_active(self) -> bool:
         name = self._state_name()
-        return bool(name) and (
-            name in labels.CLEANING_STATES or name in labels.RETURNING_STATES or name in labels.REMOTE_STATES
+        installing = bool(self.voice_install and self.voice_install["state"] == "installing")
+        return installing or (
+            bool(name)
+            and (name in labels.CLEANING_STATES or name in labels.RETURNING_STATES or name in labels.REMOTE_STATES)
         )
 
     def _is_remote(self) -> bool:
@@ -316,6 +343,8 @@ class RobotService:
             "consumables": [],
             "rooms": [],
             "map": None,
+            "settings": self.settings.snapshot(),
+            "voice": {"current": self.current_voice, "volume": self.volume, "install": self.voice_install},
         }
         if not self._device:
             return out
@@ -372,7 +401,8 @@ class RobotService:
             if opt.value in labels.HIDDEN_OPTIONS or opt.code in seen:
                 continue
             seen.add(opt.code)
-            result.append({"code": opt.code, "label": names.get(opt.value, labels.humanize(opt.value))})
+            label = names.get(opt.value, labels.humanize(opt.value))
+            result.append({"code": opt.code, "value": opt.value, "label": label})
         return result
 
     @staticmethod
@@ -412,9 +442,16 @@ class RobotService:
         except Exception as err:  # noqa: BLE001
             raise RobotError(f"Le robot a refusé la commande ({err}).") from err
 
-    async def action(self, action: str, rooms: list[int] | None = None, repeat: int = 1) -> None:
+    SIMPLE = {
+        "pause": RoborockCommand.APP_PAUSE,
+        "stop": RoborockCommand.APP_STOP,
+        "home": RoborockCommand.APP_CHARGE,
+        "locate": RoborockCommand.FIND_ME,
+    }
+    LEAVE_REMOTE = {"start", "clean_rooms", "clean_here", "clean_zone", "vacuum_only", "home", "stop"}
+
+    async def action(self, action: str, rooms: list[int] | None = None, repeat: int = 1, zone: Any = None) -> None:
         props = self._props()
-        st = props.status
         if action == "rc_end":
             await self.rc_end()
             return
@@ -422,46 +459,114 @@ class RobotService:
             if not self.rc_active:
                 await self.rc_start()
             return
-        if self.rc_active and action in ("start", "clean_rooms", "spot", "home", "stop"):
-            try:
-                await self.rc_end()
-            except RobotError:
-                pass
-            await asyncio.sleep(RC_END_WAIT_S)
-        if action == "start":
-            in_cleaning = _enum_name(st.in_cleaning)
-            if _enum_name(st.state) == "paused" and in_cleaning == "segment_clean_not_complete":
-                await self._send(RoborockCommand.RESUME_SEGMENT_CLEAN)
-            elif _enum_name(st.state) == "paused" and in_cleaning == "zone_clean_not_complete":
-                await self._send(RoborockCommand.RESUME_ZONED_CLEAN)
-            else:
-                await self._send(RoborockCommand.APP_START)
-        elif action == "pause":
-            await self._send(RoborockCommand.APP_PAUSE)
-        elif action == "stop":
-            await self._send(RoborockCommand.APP_STOP)
-        elif action == "home":
-            await self._send(RoborockCommand.APP_CHARGE)
-        elif action == "locate":
-            await self._send(RoborockCommand.FIND_ME)
-        elif action == "spot":  # « Aspirer ici » : nettoyage localisé autour du robot
-            await self._send(RoborockCommand.APP_SPOT)
+        if action in self.LEAVE_REMOTE:
+            await self._leave_remote()
+        repeat = max(1, min(MAX_REPEAT, int(repeat or 1)))
+        if action in self.SIMPLE:
+            await self._send(self.SIMPLE[action])
+        elif action == "start":
+            await self._start(props.status)
         elif action == "clean_rooms":
-            segments = [int(r) for r in rooms or []]
-            if not segments:
-                raise RobotError("Choisissez au moins une pièce.")
-            repeat = max(1, min(3, int(repeat or 1)))
-            if repeat == 1:
-                try:
-                    await props.rooms.clean_segments(segments)
-                except Exception as err:  # noqa: BLE001
-                    raise RobotError(f"Le robot a refusé la commande ({err}).") from err
+            await self._clean_rooms(props, rooms, repeat)
+        elif action == "clean_here":  # « Aspirer ici » : une zone carrée autour du robot
+            await self._clean_here(props)
+        elif action == "clean_zone":  # zone tracée sur le plan
+            await self._clean_zone(zone, repeat)
+        elif action == "vacuum_only":  # eau coupée, puis nettoyage
+            await self._water_off(props.status)
+            if rooms:
+                await self._clean_rooms(props, rooms, repeat)
             else:
-                await self._send(RoborockCommand.APP_SEGMENT_CLEAN, [{"segments": segments, "repeat": repeat}])
+                await self._start_cleaning(RoborockCommand.APP_START)
         else:
             raise RobotError(f"Action inconnue : {action}")
         self._poke()
         asyncio.get_running_loop().call_later(1.5, self._poke)
+
+    async def _leave_remote(self) -> None:
+        """En télécommande, le S7 accepte les ordres de nettoyage mais les ignore : on en sort d'abord.
+
+        L'état en cache ne suffit pas : juste après « Arrêter le pilotage », il dit déjà « sorti »
+        alors que le robot, lui, n'a pas fini d'en sortir. On relit donc l'état.
+        """
+        await self._refresh_status(self._device.v1_properties)
+        if not self._is_remote():
+            return
+        try:
+            await self.rc_end()
+        except RobotError:
+            pass  # peut-être déjà sorti : l'état du robot tranche
+        if not await self._wait_state(lambda s: s not in labels.REMOTE_STATES, RC_EXIT_TIMEOUT_S):
+            raise RobotError("Le robot est resté en mode télécommande. Réessayez dans quelques secondes.")
+
+    async def _wait_state(self, accept, limit_s: float) -> bool:
+        """Relève l'état jusqu'à ce qu'il convienne, au plus `limit_s` secondes."""
+        props = self._device.v1_properties
+        end = time.monotonic() + limit_s
+        while True:
+            await self._refresh_status(props)
+            if self.online and accept(self._state_name() or "unknown"):
+                return True
+            if time.monotonic() >= end:
+                return False
+            await asyncio.sleep(CONFIRM_POLL_S)
+
+    async def _start_cleaning(self, command: RoborockCommand, params: Any = None) -> None:
+        await self._send(command, params)
+        await self._confirm_started()
+
+    async def _confirm_started(self) -> None:
+        """Vérifie que le robot nettoie vraiment après un ordre : jamais d'échec silencieux."""
+        if not await self._wait_state(lambda s: s in labels.CLEANING_STATES, START_CONFIRM_S):
+            state = self._state_name() or "unknown"
+            label = labels.STATES.get(state, labels.humanize(state)).lower()
+            raise RobotError(f"Le robot a reçu l'ordre mais n'a pas démarré (il est : {label}). Réessayez.")
+
+    async def _start(self, st) -> None:
+        in_cleaning = _enum_name(st.in_cleaning)
+        if _enum_name(st.state) == "paused" and in_cleaning == "segment_clean_not_complete":
+            await self._start_cleaning(RoborockCommand.RESUME_SEGMENT_CLEAN)
+        elif _enum_name(st.state) == "paused" and in_cleaning == "zone_clean_not_complete":
+            await self._start_cleaning(RoborockCommand.RESUME_ZONED_CLEAN)
+        else:
+            await self._start_cleaning(RoborockCommand.APP_START)
+
+    async def _clean_rooms(self, props, rooms: list[int] | None, repeat: int) -> None:
+        segments = [int(r) for r in rooms or []]
+        if not segments:
+            raise RobotError("Choisissez au moins une pièce.")
+        if repeat > 1:
+            await self._start_cleaning(RoborockCommand.APP_SEGMENT_CLEAN, [{"segments": segments, "repeat": repeat}])
+            return
+        try:
+            await props.rooms.clean_segments(segments)
+        except Exception as err:  # noqa: BLE001
+            raise RobotError(f"Le robot a refusé la commande ({err}).") from err
+        await self._confirm_started()
+
+    async def _clean_here(self, props) -> None:
+        await self._refresh_map(props)  # position à jour : le robot vient peut-être de rouler
+        if not self._map or not self._map.robot_mm:
+            raise RobotError("Position du robot inconnue : attendez que le plan s'affiche, puis réessayez.")
+        x, y = self._map.robot_mm
+        zone = zones.square_around(x, y, self.settings.spot_size_m)
+        await self._start_cleaning(RoborockCommand.APP_ZONED_CLEAN, [[*zone, 1]])
+
+    async def _clean_zone(self, rect: Any, repeat: int) -> None:
+        if not self._map:
+            raise RobotError("Le plan n'est pas encore disponible.")
+        try:
+            zone = zones.zone_from_image(self._map.frame, rect)
+        except zones.ZoneError as err:
+            raise RobotError(str(err)) from err
+        await self._start_cleaning(RoborockCommand.APP_ZONED_CLEAN, [[*zone, repeat]])
+
+    async def _water_off(self, st) -> None:
+        off = next((o.code for o in st.water_mode_options if o.value == "off"), None)
+        if off is None:
+            raise RobotError("Ce robot ne permet pas de couper l'eau de la serpillière.")
+        if st.water_box_mode != off:
+            await self._send(RoborockCommand.SET_WATER_BOX_CUSTOM_MODE, [off])
 
     async def set_option(self, kind: str, code: int) -> None:
         commands = {
@@ -474,6 +579,63 @@ class RobotService:
         await self._send(commands[kind], [int(code)])
         await self._refresh_status(self._device.v1_properties)  # la page voit le nouveau réglage tout de suite
         self._poke(map_soon=False)
+
+    # ------------------------------------------------------------ voix et son
+    async def voices(self) -> list[dict[str, Any]]:
+        try:
+            found = await self._voices.voices(self._device.product.model)
+        except voice.VoiceError as err:
+            raise RobotError(str(err)) from err
+        return [v.public() for v in found]
+
+    async def install_voice(self, voice_id: int) -> None:
+        self._props()
+        if self.voice_install and self.voice_install["state"] == "installing":
+            raise RobotError("Une voix est déjà en cours d'installation.")
+        try:
+            found = await self._voices.voices(self._device.product.model)
+        except voice.VoiceError as err:
+            raise RobotError(str(err)) from err
+        chosen = next((v for v in found if v.id == voice_id), None)
+        if chosen is None:
+            raise RobotError("Cette voix n'est pas dans la liste Roborock.")
+        await self._send(RoborockCommand.DNLD_INSTALL_SOUND, chosen.install_params())
+        _LOGGER.info("Installation de la voix %s (%s)", chosen.title, chosen.id)
+        self.voice_install = {"id": chosen.id, "title": chosen.title, "state": "installing", "progress": 0}
+        self._voice_deadline = time.monotonic() + VOICE_INSTALL_TIMEOUT_S
+        self._poke(map_soon=False)
+
+    async def _follow_voice_install(self) -> None:
+        """Le robot télécharge le pack lui-même : on suit sa progression à chaque relevé."""
+        job = self.voice_install
+        if not job or job["state"] != "installing":
+            return
+        try:
+            info = voice.first_dict(await self._device.v1_properties.command.send(RoborockCommand.GET_SOUND_PROGRESS))
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.info("Progression de la voix indisponible : %s", err)
+            info = {}
+        progress = info.get("progress")
+        if isinstance(progress, int):
+            job["progress"] = max(0, min(100, progress))
+        if info.get("state") == voice.INSTALL_DONE:
+            job.update(state="done", progress=100)
+            self.current_voice = job["id"]
+        elif info.get("state") == voice.INSTALL_FAILED or info.get("error"):
+            job["state"] = "failed"
+            job["message"] = f"Le robot n'a pas pu installer la voix (erreur {info.get('error', '?')})."
+        elif time.monotonic() > self._voice_deadline:
+            job["state"] = "failed"
+            job["message"] = "Le robot n'a pas fini d'installer la voix. Vérifiez son Wi-Fi, puis réessayez."
+        if job["state"] != "installing":
+            _LOGGER.info("Installation de la voix %s : %s", job["id"], job["state"])
+
+    async def set_volume(self, volume: int) -> None:
+        """Règle le volume, puis le robot joue un son pour qu'on l'entende."""
+        volume = max(0, min(100, int(volume)))
+        await self._send(RoborockCommand.CHANGE_SOUND_VOLUME, [volume])
+        self.volume = volume
+        await self._send(RoborockCommand.TEST_SOUND_VOLUME)
 
     # ------------------------------------------------------- télécommande
     async def rc_start(self) -> None:
