@@ -10,11 +10,11 @@ ajouter son identifiant court (fin de `roborock.vacuum.aXX`) dans BUCKETS.
 
 from __future__ import annotations
 
-import gzip
 import json
 import logging
 import re
 import time
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -121,7 +121,9 @@ async def http_fetch(url: str) -> bytes:
 
 def _decode(raw: bytes) -> Any:
     if raw[:2] == b"\x1f\x8b":  # parfois servi compressé, sans le dire
-        raw = gzip.decompress(raw)
+        raw = zlib.decompressobj(wbits=31).decompress(raw, INFO_MAX_BYTES + 1)  # 31 : format gzip
+        if len(raw) > INFO_MAX_BYTES:
+            raise VoiceError("réponse trop grande")
     return json.loads(raw)
 
 

@@ -151,3 +151,11 @@ async def test_http_fetch(aiohttp_server):
         await voice.http_fetch(str(server.make_url("/big")))
     with pytest.raises(VoiceError, match="HTTP 302"):  # pas de redirection vers un autre hôte
         await voice.http_fetch(str(server.make_url("/moved")))
+
+
+def test_compressed_answer_cannot_fill_the_memory_of_the_pi():
+    """La limite de taille vaut aussi une fois décompressée (2 Mo compressés peuvent faire 2 Go)."""
+    bomb = gzip.compress(b" " * (voice.INFO_MAX_BYTES + 1))
+    with pytest.raises(VoiceError, match="trop grande"):
+        voice._decode(bomb)
+    assert voice._decode(gzip.compress(b'{"voice_list": []}')) == {"voice_list": []}

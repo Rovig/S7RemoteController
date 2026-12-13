@@ -208,7 +208,10 @@ async def api_action(request: web.Request) -> web.Response:
     service = _service(request)
     data = await _json(request)
     try:
-        rooms = [int(r) for r in data.get("rooms") or []]
+        rooms = data.get("rooms") or []
+        if not isinstance(rooms, list):
+            raise TypeError("liste de pièces attendue")
+        rooms = [int(r) for r in rooms]
         repeat = int(data.get("repeat") or 1)
     except (TypeError, ValueError):
         return web.json_response({"error": "Valeur invalide"}, status=400)

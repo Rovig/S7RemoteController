@@ -184,6 +184,7 @@ async def test_action(demo):
         ({"action": "clean_rooms", "rooms": ["salon"]}, 400),
         ({"action": "clean_rooms", "rooms": [16], "repeat": "x"}, 400),
         ({"action": "clean_rooms", "rooms": 16}, 400),
+        ({"action": "clean_rooms", "rooms": "12"}, 400),  # pas les pièces 1 et 2
     ],
 )
 async def test_action_errors(demo, body, status):
