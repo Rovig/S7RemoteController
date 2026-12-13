@@ -67,6 +67,7 @@ async def test_snapshot_status_details(demo):
         (S.error, "error"),
         (S.idle, "idle"),
         (S.remote_control_active, "remote"),
+        (S.spot_cleaning, "spot"),
     ],
 )
 async def test_families(demo, state, family):
@@ -151,6 +152,22 @@ async def test_resume_zone_and_plain_start(demo):
 async def test_simple_actions(demo, action, command):
     await demo.service.action(action)
     assert commands(demo.sent)[-1] == command
+
+
+async def test_clean_here(demo):
+    """« Aspirer ici » : nettoyage localisé autour du robot."""
+    await demo.service.action("spot")
+    assert commands(demo.sent)[-1] == "app_spot"
+    await refresh(demo)
+    assert demo.service.family() == "spot"
+
+
+async def test_clean_here_leaves_remote_control_first(demo):
+    """En télécommande le robot n'aspire pas : il faut en sortir avant le nettoyage localisé."""
+    await demo.service.rc_start()
+    await demo.service.action("spot")
+    assert commands(demo.sent)[-2:] == ["app_rc_end", "app_spot"]
+    assert not demo.service.rc_active
 
 
 async def test_clean_rooms_twice_and_clamped(demo):

@@ -229,7 +229,9 @@ async def test_full_clean_pause_resume_stop(live, open_page):
     await page.get_by_role("button", name="Arrêter", exact=True).click()
     await expect(page.locator("#toast")).to_have_text("Nettoyage arrêté")
     await expect(page.locator("#state-label")).to_have_text("En attente")
-    await expect(page.locator("#secondary button")).to_have_text(["Rentrer à la base", "Faire sonner", "Télécommander"])
+    await expect(page.locator("#secondary button")).to_have_text(
+        ["Rentrer à la base", "Aspirer ici", "Faire sonner", "Télécommander"]
+    )
 
 
 async def test_return_home_and_locate(live, open_page):
@@ -308,6 +310,11 @@ async def test_maintenance_levels(live, open_page):
     await patch_state(page, "d.consumables[0].percent = 15; d.consumables[2].percent = 0; d.consumables[3].percent = 3")
     await expect(page.locator("#care li[data-level=warn]")).to_have_count(1)
     await expect(page.locator("#care li[data-level=due] .left")).to_have_text(["À remplacer", "À nettoyer"])
+
+
+async def test_docked_robot_does_not_offer_clean_here(live, open_page):
+    page = await open_page(live.url)
+    await expect(page.locator("#secondary button")).to_have_text(["Faire sonner", "Télécommander"])
 
 
 async def test_gamepad_panel(live, open_page):

@@ -34,5 +34,5 @@ def test_page_only_uses_state_families_the_server_produces():
     produced = set(re.findall(r'return "(\w+)"', inspect.getsource(RobotService._family)))
     js = (STATIC / "app.js").read_text(encoding="utf-8")
     used = set(re.findall(r'fam(?:ily\(\))? [!=]== "(\w+)"', js))
-    assert produced == {"remote", "cleaning", "returning", "docked", "paused", "error", "idle"}
+    assert produced == {"remote", "spot", "cleaning", "returning", "docked", "paused", "error", "idle"}
     assert used and used <= produced

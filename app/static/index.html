@@ -60,7 +60,7 @@
         <section class="drive" id="drive" aria-labelledby="drive-title" hidden>
           <div class="drive-head">
             <h2 id="drive-title">Télécommande</h2>
-            <p class="drive-hint">Glissez le rond pour conduire, relâchez pour arrêter.<span class="keys-hint"> Au clavier : flèches ou ZQSD, Maj pour aller vite, Échap pour arrêter.</span></p>
+            <p class="drive-hint">Glissez le rond pour conduire, relâchez pour arrêter. Le robot n'aspire qu'avec « Aspirer ici ».<span class="keys-hint"> Au clavier : flèches ou ZQSD, Maj pour aller vite, Échap pour arrêter.</span></p>
           </div>
           <div class="stick" id="stick" role="application" aria-label="Joystick : glissez pour conduire le robot">
             <svg class="stick-marks" viewBox="0 0 100 100" aria-hidden="true">
@@ -70,6 +70,7 @@
           </div>
           <div class="drive-actions">
             <button type="button" class="drive-fast" id="drive-fast" aria-pressed="false">Rapide</button>
+            <button type="button" class="drive-spot" id="drive-spot">Aspirer ici</button>
             <button type="button" class="drive-stop" id="drive-stop">Arrêter le pilotage</button>
           </div>
         </section>
@@ -84,7 +85,7 @@
             <div><dt>Gâchette haute (RB, R1)</dt><dd>Maintenir pour aller plus vite</dd></div>
             <div><dt>Bouton du haut (Y, △)</dt><dd>Retour à la base</dd></div>
             <div><dt>Bouton de gauche (X, □)</dt><dd>Faire sonner le robot</dd></div>
-            <div><dt>Start ou Options</dt><dd>Lancer ou mettre en pause le nettoyage</dd></div>
+            <div><dt>Start ou Options</dt><dd>Pendant le pilotage : aspirer ici. Sinon : lancer ou mettre en pause le nettoyage</dd></div>
           </dl>
         </section>
 

@@ -178,3 +178,16 @@ async def test_start_and_stop_loop(world, monkeypatch):
     assert steps
     world2 = demo.DemoWorld(world.sim)
     world2.stop()  # jamais démarré : sans effet
+
+
+def test_spot_clean_covers_a_square_around_the_robot_then_stops_there(world):
+    x0, y0 = 60 + demo.M, 40 + demo.M  # milieu du salon
+    world.robot = (x0, y0, 90)
+    call(world, "app_spot")
+    assert world.sim.status.state == S.spot_cleaning
+    assert world.route and all(abs(x - x0) <= 15 and abs(y - y0) <= 15 for x, y in world.route)  # ≈ 1,5 m
+    while world.route:
+        world.step()
+    world.step()
+    assert world.sim.status.state == S.idle  # s'arrête sur place, ne rentre pas à la base
+    assert abs(world.robot[0] - x0) <= 15 and abs(world.robot[1] - y0) <= 15

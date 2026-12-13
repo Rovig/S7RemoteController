@@ -66,6 +66,30 @@ async def test_drive_with_the_finger(live, open_page):
     assert await wait_for(lambda: not live.service.rc_active and live.world.sim.status.state == S.idle)
 
 
+async def test_clean_here_after_driving(live, open_page):
+    """En télécommande le robot n'aspire pas : on le conduit, puis « Aspirer ici »."""
+    page = await open_page(live.url)
+    await start_driving(page, live)
+    await page.locator("#drive").get_by_role("button", name="Aspirer ici").click()
+    await expect(page.locator("#toast")).to_have_text("Nettoyage localisé lancé")
+    await expect(page.locator("#drive")).to_be_hidden()
+    assert await wait_for(lambda: [c for c, _ in live.sent][-2:] == ["app_rc_end", "app_spot"])
+    await expect(page.locator("#state-label")).to_have_text("Nettoyage")
+    await expect(page.locator("#live")).to_have_text("Nettoyage localisé depuis 0 min")
+    await expect(page.locator("#primary")).to_have_text("Arrêter")  # pas de pause : la reprise serait ambiguë
+    await expect(page.locator("#secondary button")).to_have_text(["Rentrer à la base", "Faire sonner", "Télécommander"])
+    while live.world.route:  # le nettoyage localisé se termine…
+        live.world.step()
+    live.world.step()
+    await poll_now(page)
+    await expect(page.locator("#state-label")).to_have_text("En attente")  # … et le robot reste sur place
+    await page.get_by_role("button", name="Aspirer ici").click()  # encore une fois, sans repasser par la télécommande
+    await expect(page.locator("#primary")).to_have_text("Arrêter")
+    await page.locator("#primary").click()
+    await expect(page.locator("#toast")).to_have_text("Nettoyage arrêté")
+    assert [c for c, _ in live.sent][-2:] == ["app_spot", "app_stop"]
+
+
 async def test_finger_landing_on_the_centre_then_sliding(live, open_page):
     """Régression : un doigt posé pile au centre puis glissé ne faisait plus rien."""
     page = await open_page(live.url)
@@ -147,6 +171,9 @@ async def test_remote_started_elsewhere(live, open_page):
     await poll_now(page)
     await expect(page.locator("#primary")).to_have_text("Arrêter le pilotage")
     await expect(page.locator("#drive")).to_be_hidden()
+    await expect(page.locator("#secondary button")).to_have_text(
+        ["Télécommander depuis cet écran", "Aspirer ici", "Rentrer à la base", "Faire sonner"]
+    )
     await page.get_by_role("button", name="Télécommander depuis cet écran").click()
     await expect(page.locator("#drive")).to_be_visible()
     assert [c for c, _ in live.sent].count("app_rc_start") == 1  # pas de nouveau démarrage

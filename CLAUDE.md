@@ -50,7 +50,9 @@ Manette USB/Bluetooth ──▶ app/gamepad.py (evdev) ──┤
 Flux : **un seul** `RobotService` interroge le robot (3 s en activité, 10 s au repos) ; toutes les
 pages lisent `/api/state` (toutes les 2,5 s) ; le PNG du plan est mis en cache par version
 (`<démarrage>-<n>`). La page choisit ses boutons selon `status.family`
-(`cleaning`, `paused`, `returning`, `docked`, `remote`, `error`, `idle`).
+(`cleaning`, `spot`, `paused`, `returning`, `docked`, `remote`, `error`, `idle`).
+`spot` (nettoyage localisé, « Aspirer ici ») n'a pas de pause, seulement « Arrêter » : reprendre un
+nettoyage localisé en pause est ambigu sur un Roborock et pourrait lancer tout l'appartement.
 
 ## Règles non négociables
 
@@ -187,7 +189,9 @@ async def test_locate_from_the_page(demo):
 
 **Pas encore vérifié sur le vrai S7** (ne pas « corriger » sans retour de Romain sur le vrai robot) :
 le sens de rotation (sinon `ROBOROCK_PAD_INVERT_TURN=1`), le fait que numéro de pièce sur la carte =
-numéro de segment pour le nettoyage par pièce, et la télécommande quand le robot est sur sa base.
+numéro de segment pour le nettoyage par pièce, la télécommande quand le robot est sur sa base, et
+ce que fait le S7 à la fin d'un nettoyage localisé (la démo suppose qu'il s'arrête sur place).
+Constaté sur le vrai S7 : **il n'aspire pas en mode télécommande** ; d'où « Aspirer ici ».
 
 ## Définition de « terminé »
 

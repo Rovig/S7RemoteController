@@ -140,18 +140,24 @@ def build_map(robot: tuple[float, float, int], path: list[tuple[float, float]]) 
 
 def _route(rooms: list[int]) -> list[tuple[float, float]]:
     """Trajet en zigzag qui couvre les pièces demandées (assez grossier, c'est une démo)."""
+    return _zigzag([rect for room in rooms for rect in _ROOM_RECTS.get(room, [])])
+
+
+SPOT_HALF = 15  # nettoyage localisé : un carré d'environ 1,5 m de côté autour du robot
+
+
+def _zigzag(rects: list[tuple[float, float, float, float]]) -> list[tuple[float, float]]:
     pts: list[tuple[float, float]] = []
-    for room in rooms:
-        for x0, y0, x1, y1 in _ROOM_RECTS.get(room, []):
-            y = y0 + 4
-            left_to_right = True
-            while y < y1 - 3:
-                xs = (x0 + 4, x1 - 4) if left_to_right else (x1 - 4, x0 + 4)
-                steps = max(2, int(abs(xs[1] - xs[0]) // 3))
-                for i in range(steps + 1):
-                    pts.append((xs[0] + (xs[1] - xs[0]) * i / steps, y))
-                y += 6
-                left_to_right = not left_to_right
+    for x0, y0, x1, y1 in rects:
+        y = y0 + 4
+        left_to_right = True
+        while y < y1 - 3:
+            xs = (x0 + 4, x1 - 4) if left_to_right else (x1 - 4, x0 + 4)
+            steps = max(2, int(abs(xs[1] - xs[0]) // 3))
+            for i in range(steps + 1):
+                pts.append((xs[0] + (xs[1] - xs[0]) * i / steps, y))
+            y += 6
+            left_to_right = not left_to_right
     return pts
 
 
@@ -192,6 +198,7 @@ class DemoWorld:
             "app_stop": self._stop,
             "app_charge": self._go_home,
             "find_me": lambda params: "ok",
+            "app_spot": self._spot,
             "app_rc_start": self._rc_start,
             "app_rc_move": self._rc_move,
             "app_rc_stop": lambda params: "ok",
@@ -203,7 +210,11 @@ class DemoWorld:
     def _begin(self, rooms: list[int], state: RoborockStateCode) -> str:
         self.target_rooms = rooms
         self.sim.mode = "segment" if state == RoborockStateCode.segment_cleaning else "global"
-        self.route = _route(rooms)
+        return self._new_task(_route(rooms), state)
+
+    def _new_task(self, route: list[tuple[float, float]], state: RoborockStateCode) -> str:
+        """Nouvelle tâche de nettoyage : trajet neuf, compteurs remis à zéro (comme le vrai robot)."""
+        self.route = route
         self.path = []
         self.sim.status.state = state
         self.sim.status.clean_time = 0
@@ -240,6 +251,11 @@ class DemoWorld:
         self.sim.status.state = RoborockStateCode.returning_home
         self.route = []
         return "ok"
+
+    def _spot(self, params) -> str:
+        x, y, _ = self.robot
+        route = _zigzag([(x - SPOT_HALF, y - SPOT_HALF, x + SPOT_HALF, y + SPOT_HALF)])
+        return self._new_task(route, RoborockStateCode.spot_cleaning)
 
     # --- télécommande -------------------------------------------------
     def _rc_start(self, params) -> str:
@@ -284,7 +300,11 @@ class DemoWorld:
     def step(self) -> None:
         """Une seconde de simulation."""
         st = self.sim.status
-        if st.state in (RoborockStateCode.cleaning, RoborockStateCode.segment_cleaning):
+        if st.state in (
+            RoborockStateCode.cleaning,
+            RoborockStateCode.segment_cleaning,
+            RoborockStateCode.spot_cleaning,
+        ):
             self._step_cleaning(st)
         elif st.state == RoborockStateCode.returning_home:
             self._step_returning(st)
@@ -292,8 +312,9 @@ class DemoWorld:
             st.battery = min(100, (st.battery or 0) + 1)
 
     def _step_cleaning(self, st) -> None:
-        if not self.route:
-            st.state = RoborockStateCode.returning_home
+        if not self.route:  # fini : retour à la base, sauf le nettoyage localisé qui s'arrête sur place
+            spot = st.state == RoborockStateCode.spot_cleaning
+            st.state = RoborockStateCode.idle if spot else RoborockStateCode.returning_home
             return
         for x, y in self.route[:4]:
             angle = 0 if not self.path or x >= self.path[-1][0] else 180

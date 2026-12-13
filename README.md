@@ -98,6 +98,9 @@ Le bouton **« Télécommander »** passe le robot en télécommande et ouvre un
 de l'écran. Le plan reste visible au-dessus.
 
 - Glisser le rond pour conduire : vers le haut pour avancer, sur les côtés pour tourner sur place.
+- **Le robot n'aspire pas pendant le pilotage** (c'est pareil dans l'application Roborock). Une fois
+  à l'endroit voulu, **« Aspirer ici »** lance un nettoyage localisé d'environ 1,5 m autour de lui.
+  Le même bouton apparaît quand le robot est arrêté hors de sa base.
 - Relâcher pour arrêter.
 - **Rapide** passe à pleine vitesse.
 - **Arrêter le pilotage** rend la main au robot.
@@ -121,7 +124,7 @@ manette USB générique. Elle est détectée toute seule, même branchée après
 | Bouton de droite (B, ○) | Arrêter le pilotage |
 | Bouton du haut (Y, △) | Retour à la base |
 | Bouton de gauche (X, □) | Faire sonner le robot |
-| Start ou Options | Lancer, mettre en pause ou reprendre le nettoyage |
+| Start ou Options | Pendant le pilotage : aspirer ici. Sinon : lancer, mettre en pause ou reprendre le nettoyage |
 
 Le même tableau s'affiche sur la page web dès qu'une manette est branchée. Pendant le
 pilotage, la page affiche « Télécommande » et un bouton « Arrêter le pilotage ». Manette et

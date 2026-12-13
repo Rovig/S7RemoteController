@@ -109,6 +109,7 @@ const DONE = {
   locate: "Le robot sonne",
   rc_end: "Pilotage arrêté",
   rc_start: "Télécommande prête",
+  spot: "Nettoyage localisé lancé",
 };
 
 async function act(action, extra = {}) {
@@ -199,6 +200,8 @@ function renderHeader() {
     const area = num(st.clean_area, 1);
     if (st.family === "remote") {
       live = S.data?.gamepad?.connected ? "Pilotage à la manette" : "Pilotage manuel";
+    } else if (st.family === "spot") {
+      live = `Nettoyage localisé depuis ${st.clean_minutes} min`;
     } else if (st.family === "cleaning" || st.family === "paused") {
       live = `Depuis ${st.clean_minutes} min, ${area} m² nettoyés`;
       if (here && st.family === "cleaning") live += `. Pièce en cours : ${roomName(here)}`;
@@ -562,6 +565,7 @@ const BUTTONS = {
   stop: { text: "Arrêter", run: () => act("stop") },
   home: { text: "Rentrer à la base", run: () => act("home") },
   locate: { text: "Faire sonner", run: () => act("locate") },
+  spot: { text: "Aspirer ici", run: () => act("spot") },
   remote: { text: "Télécommander", run: () => startDriving() },
   remoteHere: { text: "Télécommander depuis cet écran", run: () => openDrive() },
   stopRemote: { text: "Arrêter le pilotage", tone: "pause", run: () => stopDriving() },
@@ -577,7 +581,10 @@ function renderControls() {
   let extra;
   if (fam === "remote") {
     main = B.stopRemote;
-    extra = drive.open ? [B.home, B.locate] : [B.remoteHere, B.home, B.locate];
+    extra = drive.open ? [B.home, B.locate] : [B.remoteHere, B.spot, B.home, B.locate];
+  } else if (fam === "spot") {
+    main = { ...B.stop, tone: "pause" }; // pas de pause : reprendre relancerait peut-être tout l'appartement
+    extra = [B.home, B.locate, B.remote];
   } else if (fam === "cleaning") {
     main = { ...B.pause, tone: "pause" };
     extra = [...instead, B.home, B.locate, B.remote];
@@ -588,7 +595,7 @@ function renderControls() {
     main = S.selected.size ? cleanRoomsAction() : B.cleanAll;
     extra = [B.locate, B.remote];
     if (fam === "returning") extra.unshift(B.pause);
-    else if (fam !== "docked") extra.unshift(B.home);
+    else if (fam !== "docked") extra.unshift(B.home, B.spot); // robot arrêté hors de sa base
   }
   const primary = $("#primary");
   primary.hidden = fam === "remote" && drive.open; // le panneau a déjà son bouton d'arrêt
@@ -844,5 +851,9 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) letGo
 
 $("#drive-fast").addEventListener("click", () => { drive.fast = !drive.fast; renderDrive(); });
 $("#drive-stop").addEventListener("click", stopDriving);
+$("#drive-spot").addEventListener("click", () => {
+  closeDrive();
+  act("spot"); // le service quitte la télécommande puis lance le nettoyage localisé
+});
 
 poll();

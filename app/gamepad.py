@@ -9,7 +9,8 @@ Commandes (noms par position, valables pour Xbox, PlayStation, 8BitDo…) :
   bouton du haut (Y / △)     retour à la base
   bouton de gauche (X / □)   faire sonner le robot
   gâchette haute (RB / R1)   maintenue : plus vite
-  Start / Options            lancer, mettre en pause ou reprendre le nettoyage
+  Start / Options            pendant le pilotage : aspirer ici (nettoyage localisé) ;
+                             sinon lancer, mettre en pause ou reprendre le nettoyage
 
 Sécurité : chaque mouvement envoyé dure au plus MOVE_MS et n'est répété que tant
 que le joystick est poussé. Joystick relâché, manette débranchée ou Pi planté :
@@ -309,7 +310,9 @@ class GamepadController:
             await self.service.rc_end()
 
     async def _clean(self) -> None:
-        if self.service.family() == "cleaning":
+        if self.service.rc_active:  # en télécommande le robot n'aspire pas : « Aspirer ici »
+            await self.service.action("spot")
+        elif self.service.family() == "cleaning":
             await self.service.action("pause")
         else:
             await self.service.action("start")

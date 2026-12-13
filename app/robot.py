@@ -283,6 +283,8 @@ class RobotService:
     def _family(self, state: str, error: str | None) -> str:
         if self.rc_active or state in labels.REMOTE_STATES:
             return "remote"
+        if state == "spot_cleaning":  # à part : sa reprise après une pause serait ambiguë
+            return "spot"
         if state in labels.CLEANING_STATES:
             return "cleaning"
         if state in labels.RETURNING_STATES:
@@ -420,7 +422,7 @@ class RobotService:
             if not self.rc_active:
                 await self.rc_start()
             return
-        if self.rc_active and action in ("start", "clean_rooms", "home", "stop"):
+        if self.rc_active and action in ("start", "clean_rooms", "spot", "home", "stop"):
             try:
                 await self.rc_end()
             except RobotError:
@@ -442,6 +444,8 @@ class RobotService:
             await self._send(RoborockCommand.APP_CHARGE)
         elif action == "locate":
             await self._send(RoborockCommand.FIND_ME)
+        elif action == "spot":  # « Aspirer ici » : nettoyage localisé autour du robot
+            await self._send(RoborockCommand.APP_SPOT)
         elif action == "clean_rooms":
             segments = [int(r) for r in rooms or []]
             if not segments:

@@ -255,6 +255,16 @@ async def test_buttons_drive_the_robot(demo, fast_pad):
     await pad.stop()
 
 
+async def test_start_while_driving_cleans_here(demo, fast_pad):
+    pad = pad_for(demo.service)
+    await pad.start(reader=False)
+    await press(pad, gp.BTN_SOUTH)  # pilotage
+    await press(pad, gp.BTN_START)  # « Aspirer ici »
+    assert [c for c, _ in demo.sent][-2:] == ["app_rc_end", "app_spot"]
+    assert not demo.service.rc_active
+    await pad.stop()
+
+
 async def test_unplugging_while_driving_stops_remote_control(demo, fast_pad):
     pad = pad_for(demo.service)
     await pad.start(reader=False)
