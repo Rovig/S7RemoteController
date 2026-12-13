@@ -207,6 +207,11 @@ async def test_locate_from_the_page(demo):
    l'état, attendre la vraie sortie (`RC_EXIT_TIMEOUT_S`), puis vérifier le démarrage
    (`START_CONFIRM_S`) pour qu'un ordre ignoré ne soit plus jamais silencieux. La démo imite ce
    comportement (`DemoWorld._unless_driving`, `_status`) : ne pas le « simplifier ».
+9. **Ancienne page gardée par le téléphone (vu sur le Pi)** : après une mise à jour, le navigateur
+   réutilisait l'ancien `app.js` en cache (« Action inconnue : spot »). `index.html` porte maintenant
+   l'empreinte de la page (`server.page_version`) dans l'adresse de `app.js` et `style.css`, et
+   `/api/state` renvoie `version` : une page ouverte avec une autre version se recharge seule.
+   Ne jamais référencer un fichier de `static/` modifiable sans `?v=__VERSION__`.
 
 **Pas encore vérifié sur le vrai S7** (ne pas « corriger » sans retour de Romain sur le vrai robot) :
 le sens de rotation (sinon `ROBOROCK_PAD_INVERT_TURN=1`), le fait que numéro de pièce sur la carte =

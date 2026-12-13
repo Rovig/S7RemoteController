@@ -318,3 +318,27 @@ def test_main_defaults_from_environment(monkeypatch, tmp_path):
     opts = seen["app"][server.OPTIONS]
     assert seen["port"] == 8123 and opts.robot == "Roborock S7" and opts.data_dir == tmp_path
     assert not opts.demo and seen["level"] == logging.INFO
+
+
+async def test_regression_phone_keeps_an_old_page_after_an_update(aiohttp_client, tmp_path, monkeypatch):
+    """Vu sur le téléphone de Romain : après une mise à jour, le navigateur gardait l'ancien app.js
+    en cache (« Action inconnue : spot »). La page doit pointer vers des fichiers dont l'adresse
+    change avec leur contenu, et dire sa version pour que la page ouverte se recharge seule."""
+    static = tmp_path / "static"
+    static.mkdir()
+    for name in ("index.html", "app.js", "style.css"):
+        (static / name).write_bytes((server.STATIC / name).read_bytes())
+    monkeypatch.setattr(server, "STATIC", static)
+
+    async def page(app):
+        client = await aiohttp_client(app)
+        html = await (await client.get("/")).text()
+        state = await (await client.get("/api/state")).json()
+        return html, state["version"]
+
+    html, version = await page(server.make_app(make_opts(tmp_path)))
+    assert f'/static/app.js?v={version}"' in html and f'/static/style.css?v={version}"' in html
+    assert f'<meta name="app-version" content="{version}">' in html
+    (static / "app.js").write_text("// nouvelle version", encoding="utf-8")
+    html2, version2 = await page(server.make_app(make_opts(tmp_path)))
+    assert version2 != version and f"app.js?v={version2}" in html2

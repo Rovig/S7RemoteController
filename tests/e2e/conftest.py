@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pathlib
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import pytest
 from helpers import make_opts, spy, wait_for
@@ -39,7 +40,7 @@ class JsCoverage:
     def add(self, profile: dict) -> None:
         n = len(self.source)
         for script in profile["result"]:
-            if not script["url"].endswith("/static/app.js"):
+            if urlparse(script["url"]).path != "/static/app.js":  # adresse versionnée : /static/app.js?v=…
                 continue
             # V8 donne des plages imbriquées, de l'extérieur vers l'intérieur : la dernière gagne.
             counts = [1] * n

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -33,9 +34,20 @@ STACK = web.AppKey("stack", contextlib.ExitStack)
 OPTIONS = web.AppKey("options", argparse.Namespace)
 GAMEPAD = web.AppKey("gamepad", object)
 DEMO_WORLD = web.AppKey("demo_world", object)
+VERSION = web.AppKey("version", str)
 
 
 RC_MOVE_TIMEOUT_S = 2
+PAGE_FILES = ("index.html", "app.js", "style.css")
+
+
+def page_version(static: pathlib.Path) -> str:
+    """Empreinte de la page : elle change à chaque mise à jour, et avec elle l'adresse de app.js et
+    style.css. Un téléphone ne peut donc pas garder en cache un ancien app.js avec un serveur neuf."""
+    digest = hashlib.sha256()
+    for name in PAGE_FILES:
+        digest.update((static / name).read_bytes())
+    return digest.hexdigest()[:12]
 
 
 def load_session(data_dir: pathlib.Path) -> UserParams | None:
@@ -106,8 +118,9 @@ def _service(request: web.Request) -> RobotService:
     return service
 
 
-async def index(request: web.Request) -> web.StreamResponse:
-    return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+async def index(request: web.Request) -> web.Response:
+    html = (STATIC / "index.html").read_text(encoding="utf-8").replace("__VERSION__", request.app[VERSION])
+    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 async def api_state(request: web.Request) -> web.Response:
@@ -115,12 +128,14 @@ async def api_state(request: web.Request) -> web.Response:
     if service is None:
         return web.json_response(
             {
+                "version": request.app[VERSION],
                 "ready": False,
                 "setup_needed": True,
                 "message": "Le compte Roborock n'est pas encore relié. Sur le Raspberry Pi, lancez : ./venv/bin/python login.py",
             }
         )
     data = service.snapshot()
+    data["version"] = request.app[VERSION]  # la page ouverte se recharge si le Pi a été mis à jour
     pad = request.app[GAMEPAD]
     data["gamepad"] = pad.snapshot() if pad else None
     return web.json_response(data, headers={"Cache-Control": "no-store"})
@@ -245,6 +260,7 @@ async def api_rc_move(request: web.Request) -> web.Response:
 def make_app(opts: argparse.Namespace) -> web.Application:
     app = web.Application()
     app[OPTIONS] = opts
+    app[VERSION] = page_version(STATIC)
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     app.router.add_get("/", index)

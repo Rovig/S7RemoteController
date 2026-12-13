@@ -586,3 +586,25 @@ async def test_voice_list_unavailable_then_retry(live, open_page, browser):
     await page.locator("#voice-apply").click()
     await expect(page.locator("#voice-select option")).to_have_count(3)
     await expect(page.locator("#voice-apply")).to_have_text("Installer")
+
+
+async def test_open_page_reloads_itself_after_an_update(live, open_page):
+    """Le Pi est mis à jour pendant que la page est ouverte (téléphone en veille, application sur
+    l'écran d'accueil) : elle se recharge au lieu d'envoyer des ordres que le serveur ne connaît plus."""
+    page = await open_page(live.url)
+    await expect(page.locator("#state-label")).to_have_text("En charge")
+    patched = []
+
+    async def handle(route):
+        response = await route.fetch()
+        data = await response.json()
+        if not patched:  # une seule réponse « nouvelle version », sinon la page rechargerait sans fin
+            patched.append(1)
+            data["version"] = "nouvelle-version"
+        await route.fulfill(response=response, json=data)
+
+    await page.route("**/api/state", handle)
+    async with page.expect_event("load"):
+        await poll_now(page)
+    await expect(page.locator("#state-label")).to_have_text("En charge")
+    assert patched

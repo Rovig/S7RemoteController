@@ -231,6 +231,7 @@ de voix, et le robot refuse tout pack qui ne vient pas de Roborock (il faudrait 
 | Le plan n'apparaît pas | Le robot n'a pas encore de carte enregistrée : lancer une cartographie depuis l'application. |
 | La manette n'apparaît pas | Vérifier qu'elle est vue par le Pi : `ls /dev/input/` doit lister des `event*`, et `journalctl -u roborock-web` dit « Manette connectée ». Après la première installation, redémarrer le Pi une fois (droits d'accès aux manettes). |
 | Le robot ne bouge pas à la manette | Le S7 refuse parfois la télécommande quand il est sur sa base ou en erreur : l'éloigner un peu de la base, puis réessayer. |
+| « Action inconnue : … » juste après une mise à jour | Le téléphone affiche encore l'ancienne page : la recharger. Depuis cette version, une page ouverte se recharge seule après une mise à jour. |
 | « Le robot a reçu l'ordre mais n'a pas démarré » | Le robot a répondu sans partir (bac, brosse, erreur en cours…). Regarder l'application Roborock, puis réessayer. |
 | « Liste des voix Roborock injoignable » | Le Pi n'arrive pas au serveur de Roborock : vérifier son accès à Internet, puis « Réessayer ». |
 | `login.py` refuse le code | Vérifier qu'il s'agit bien du compte de l'application Roborock (pas Xiaomi Home), et que les conditions d'utilisation ont été acceptées dans l'application. |

@@ -10,6 +10,7 @@ const POLL_HIDDEN_MS = 20000;
 const MAP_SCALE = 4; // = maprender.MAP_SCALE (vérifié par tests/test_contract.py)
 const SEND_EVERY_MS = 200; // télécommande : un ordre toutes les 200 ms, chacun dure gamepad.MOVE_MS
 const MIN_ZONE_M = 0.5; // = zones.MIN_SIDE_M
+const APP_VERSION = document.querySelector('meta[name="app-version"]').content;
 
 const store = {
   get(key, fallback) {
@@ -142,6 +143,11 @@ async function act(action, extra = {}) {
 /* ------------------------------------------------------------ rendu général */
 
 function apply(data) {
+  if (data.version !== APP_VERSION) {
+    // Le Pi a été mis à jour : on recharge, sinon cette page enverrait des ordres périmés.
+    location.reload();
+    return;
+  }
   S.data = data;
   renderHeader();
   renderNotices();
