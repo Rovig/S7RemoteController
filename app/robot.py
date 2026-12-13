@@ -110,7 +110,6 @@ class RobotService:
         self._rc_activity = 0.0
         self.message = "Connexion au robot…"
         self.online = False  # le dernier relevé d'état a réussi
-        self.last_status_ok = 0.0  # heure du dernier relevé réussi
 
     # ------------------------------------------------------------------ cycle
     async def start(self) -> None:
@@ -212,7 +211,6 @@ class RobotService:
             _LOGGER.info("Statut indisponible : %s", err)
             return
         self.online = True
-        self.last_status_ok = time.time()
         self.message = ""
 
     async def _check_remote(self) -> None:
@@ -383,7 +381,6 @@ class RobotService:
             "clean_percent": st.clean_percent,
             "in_cleaning": _enum_name(st.in_cleaning),
             "remote": self.rc_active,
-            "updated": self.last_status_ok,
         }
         out["options"] = {
             "fan": self._options(st, "fan_speed_options", labels.FAN),
